@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- One background window: fewer GC threads and a smaller heap matter more than throughput. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- WFAC010 wants DPI awareness in the project file, which only sets it at run time; the manifest applies from the first instruction. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Vortice.Direct2D1" Version="3.9.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.9.0" />
+    <PackageReference Include="Vortice.DirectComposition" Version="3.9.0" />
+  </ItemGroup>
+
+  <!-- These two would clash with Vortice's Color, Rect, Size and Matrix; name them where needed. -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Include="System.Numerics" />
+  </ItemGroup>
+
+  <!-- Any .hlsl in any folder is embedded under its file name, e.g. "TestPattern.hlsl". -->
+  <ItemGroup>
+    <EmbeddedResource Include="**\*.hlsl" Exclude="bin\**;obj\**" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>
