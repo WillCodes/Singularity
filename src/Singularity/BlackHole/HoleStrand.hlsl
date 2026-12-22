@@ -50,7 +50,8 @@ void VSStrand(uint id : SV_VertexID, uint number : SV_InstanceID, out float4 pos
     float2 p = hole.xy + at + across * side * width;
     position = float4(p.x / Aspect * 2 - 1, 1 - p.y * 2, 0, 1);
 
-    float fade = smoothstep(0.02, 0.3, age) * pow(1 - age, 1.3) * hole.z * saturate(240 * Wild - strand); // 240: Strands in HoleLayer.cs.
+    // The end that is still in the disk melts into it.
+    float fade = smoothstep(0, 1.6, s) * smoothstep(0.02, 0.3, age) * pow(1 - age, 1.3) * hole.z * saturate(240 * Wild - strand); // 240: Strands in HoleLayer.cs.
     along = float4(u, side, fade * lerp(0.5, 1.9, c.w * c.w) * pow(7 / gas.z, 0.6) * (1 - 0.4 * gas.x / gas.z), span * (0.5 + a.z));
     seed = b.xz;
 }
