@@ -6,7 +6,7 @@ namespace Singularity.Interface;
 /// <summary>The toolbar of one display with its pop-outs and tooltips, and the handles of hole placement mode. Render thread.</summary>
 sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceLayer
 {
-    enum Act { None, Hand, Pen, Eraser, Color, Thickness, Release, Holes, Clear, PickColor, PickThickness, Bin, Reset, Done }
+    enum Act { None, Grip, Hand, Draw, Holes, Clear, Eraser, Color, Thickness, Release, PickColor, PickThickness, Bin, Reset, Done }
     readonly record struct Item(Act Act, int Index = 0);
     readonly record struct Button(Item Item, Rect Rect);
     sealed record Panel(Rect Bounds, IReadOnlyList<Button> Buttons)
@@ -17,24 +17,33 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     sealed record Drag(int Id, Vector2 Offset, Vector2 Start);
 
     // Sizes at 100% scaling.
-    const float Cell = 40, Pad = 5, GroupGap = 9, Margin = 10, IconSize = 20, IconLine = 1.5f, Corner = 10, HandleRadius = 26;
-    const float Faint = 0.32f, NearDistance = 110, TipDelay = 0.5f;
-    static readonly Act[][] Groups = [[Act.Hand, Act.Pen, Act.Eraser], [Act.Color, Act.Thickness], [Act.Release, Act.Holes, Act.Clear]];
+    const float Cell = 40, Pad = 5, GripWidth = 13, RowHeight = Cell + 2 * Pad, Gap = 6, Margin = 10, IconSize = 20, IconLine = 1.5f, Corner = 10, HandleRadius = 26;
+    const float Faint = 0.4f, NearDistance = 110, TipDelay = 0.5f, DragThreshold = 5, Slide = 8;
+    static readonly Item[] BarItems = [new(Act.Hand), new(Act.Draw), new(Act.Holes), new(Act.Clear)], DrawItems = [new(Act.Eraser), new(Act.Color), new(Act.Thickness), new(Act.Release)];
     static readonly string[] ColorNames = ["White", "Red", "Orange", "Green", "Blue"], ThicknessNames = ["Thin", "Medium", "Thick"];
 
-    /// <summary>Size of everything here: the DPI scale, or less on a short display.</summary>
+    /// <summary>Size of everything here: the DPI scale, or less on a small display.</summary>
     float _s = 1;
-    Panel _bar = Panel.None, _pop = Panel.None, _pill = Panel.None;
+    /// <summary>From the inside out: the bar, the draw bar, and the pop-out for colour or thickness. The pill belongs to placement mode.</summary>
+    Panel _bar = Panel.None, _draw = Panel.None, _pop = Panel.None, _pill = Panel.None;
+    /// <summary>The bars open above the main bar instead of below it.</summary>
+    bool _up;
+    /// <summary>Which pop-out is open.</summary>
     Act _open;
     readonly Dictionary<string, IDWriteTextLayout> _texts = [];
     IDWriteTextFormat? _iconFont, _tipFont;
 
     Vector2? _pointer;
     Item _hover, _pressed, _tip;
-    float _hoverTime, _barFade = Faint, _popFade, _tipFade, _pillFade;
+    float _hoverTime, _barFade = Faint, _drawFade, _popFade, _tipFade, _pillFade;
     Drag? _drag;
+    /// <summary>A press on the bar, relative to its corner. It moves the bar once it has travelled a little.</summary>
+    Vector2? _grab;
+    Vector2 _grabStart;
+    bool _moving;
 
     bool Placing => app.Tools.Active == Tool.PlaceHoles;
+    bool Drawing => app.Tools.Active is Tool.Pen or Tool.Eraser;
     IReadOnlyList<HoleView> Holes => HoleList.Layout(app.Settings.Current.HolesFor(scene.Id), scene.Width, scene.Height);
 
     // ----- Resources and layout
@@ -58,71 +67,82 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     public void SurfaceChanged()
     {
         ReleaseTexts();
-        LayoutBar();
+        EndMove(false);
+        var area = scene.WorkArea;
+        float dpi = scene.DpiScale, widest = (ToolState.Colors.Count + 1) * Cell + 2 * Pad;
+        // In the middle of the display there must be room for two more rows on one side.
+        _s = Math.Clamp(Math.Min((area.Width - 2 * Margin * dpi) / widest, (area.Height - 2 * Margin * dpi) / (5 * RowHeight + 4 * Gap)), 0.1f, dpi);
+        LayoutBars(app.Settings.Current.ToolbarPlaceFor(scene.Id));
         var dwrite = module.Painter!.Gpu.DWrite;
         _iconFont = dwrite.CreateTextFormat(Icons.FontName, IconSize * _s);
         _tipFont = dwrite.CreateTextFormat("Segoe UI", 12.5f * scene.DpiScale);
         _iconFont.TextAlignment = TextAlignment.Center;
         _iconFont.ParagraphAlignment = ParagraphAlignment.Center;
         _tipFont.WordWrapping = WordWrapping.NoWrap;
+        _pill = Panel.None;
         LayoutPill();
-        if (_open != Act.None) Open(_open);
     }
 
-    /// <summary>One column. If the display is too short for that, it shrinks a little, then wraps into more columns.</summary>
-    void LayoutBar()
+    void LayoutBars(Anchor at)
     {
-        var area = scene.WorkArea;
-        float dpi = scene.DpiScale, room = area.Height - 2 * Margin * dpi;
-        int count = Groups.Sum(g => g.Length), columns = 0;
-        float fit;
-        do
-        {
-            columns++;
-            fit = Math.Min(room / Length(columns), area.Width / 2 / (columns * Cell + 2 * Pad));
-        }
-        while (fit < 0.8f * dpi && columns < count);
-        _s = Math.Clamp(fit, 0.1f, dpi);
+        at = at.Clamped();
+        float w = (GripWidth + BarItems.Length * Cell + 2 * Pad) * _s, h = RowHeight * _s;
+        var (from, room) = BarRoom(w, h);
+        var bar = new Rect(MathF.Round(from.X + at.X * room.X), MathF.Round(from.Y + at.Y * room.Y), w, h);
+        var buttons = Row(bar with { X = bar.X + GripWidth * _s }, BarItems).Buttons;
+        _bar = new(bar, [new(new(Act.Grip), new(bar.X, bar.Y, (GripWidth + Pad) * _s, h)), .. buttons]);
 
-        float Length(int columns) => (count + columns - 1) / columns * Cell + 2 * Pad + (columns == 1 ? (Groups.Length - 1) * GroupGap : 0);
-        float w = (columns * Cell + 2 * Pad) * _s, h = Length(columns) * _s;
-        float x = MathF.Round(area.X + area.Width - Margin * dpi - w), y = MathF.Round(area.Y + (area.Height - h) / 2);
-        var buttons = new List<Button>();
-        float gaps = 0;
-        foreach (var group in Groups)
-        {
-            foreach (var act in group)
-            {
-                int i = buttons.Count;
-                buttons.Add(new(new(act), Square(x + (Pad + i % columns * Cell) * _s, y + (Pad + i / columns * Cell + gaps) * _s)));
-            }
-            if (columns == 1) gaps += GroupGap;
-        }
-        _bar = new(new(x, y, w, h), buttons);
+        var area = scene.WorkArea;
+        float above = bar.Y - area.Y, below = area.Y + area.Height - bar.Y - h;
+        bool up = below < 2 * (RowHeight + Gap) * _s && above > below;
+        if (up != _up) (_up, _drawFade, _popFade) = (up, 0, 0); // Opens again on the other side.
+        _draw = Outwards(_bar, Act.Draw, DrawItems);
+        Open(_open);
     }
 
-    /// <summary>Bin, reset and done, at the bottom or at the top: wherever no handle is in the way.</summary>
-    void LayoutPill()
+    /// <summary>Where the corner of the bar can be: the first position and how far it can go from there.</summary>
+    (Vector2 From, Vector2 Room) BarRoom(float width, float height)
     {
         var area = scene.WorkArea;
-        float w = (3 * Cell + 2 * Pad) * _s, h = (Cell + 2 * Pad) * _s, x = MathF.Round(area.X + (area.Width - w) / 2), gap = 3 * Margin * _s;
-        var holes = Holes;
-        var places = new[] { area.Y + area.Height - gap - h, area.Y + gap, area.Y + area.Height / 4 }.Select(y => new Rect(x, MathF.Round(y), w, h)).ToArray();
-        var bounds = places.Where(p => holes.All(hole => Distance(p, hole.Center) > HandleRadius * _s)).DefaultIfEmpty(places[0]).First();
-        _pill = Row(bounds, [new(Act.Bin), new(Act.Reset), new(Act.Done)]);
+        float m = Margin * scene.DpiScale;
+        return (new(area.X + m, area.Y + m), Vector2.Max(Vector2.Zero, new(area.Width - 2 * m - width, area.Height - 2 * m - height)));
+    }
+
+    /// <summary>The next row on the side with room, centred on the button that opens it and shifted to stay on the display.</summary>
+    Panel Outwards(Panel inner, Act opener, Item[] items)
+    {
+        var button = inner.Buttons.First(b => b.Item.Act == opener).Rect;
+        float w = (items.Length * Cell + 2 * Pad) * _s, h = RowHeight * _s;
+        var (from, room) = BarRoom(w, h);
+        return Row(new(MathF.Round(Math.Clamp(button.X + (button.Width - w) / 2, from.X, from.X + room.X)), _up ? inner.Bounds.Y - Gap * _s - h : inner.Bounds.Y + (RowHeight + Gap) * _s, w, h), items);
     }
 
     void Open(Act act)
     {
         _open = act;
         if (act == Act.None) return; // The old one stays for the fade.
-        var items = act == Act.Color ? ToolState.Colors.Select((_, i) => new Item(Act.PickColor, i)) : ToolState.Thicknesses.Select((_, i) => new Item(Act.PickThickness, i));
-        var row = items.ToArray();
+        _pop = Outwards(_draw, act, act == Act.Color ? [.. ToolState.Colors.Select((_, i) => new Item(Act.PickColor, i))] : [.. ToolState.Thicknesses.Select((_, i) => new Item(Act.PickThickness, i))]);
+    }
+
+    /// <summary>Bin, reset and done. They stay where they are until a handle or the bar gets in the way, then take the free place nearest to the bottom middle.</summary>
+    void LayoutPill()
+    {
+        const int Steps = 12;
         var area = scene.WorkArea;
-        var button = _bar.Buttons.First(b => b.Item.Act == act).Rect;
-        float w = (row.Length * Cell + 2 * Pad) * _s, h = (Cell + 2 * Pad) * _s;
-        float y = Math.Clamp(button.Y + button.Height / 2 - h / 2, area.Y, Math.Max(area.Y, area.Y + area.Height - h));
-        _pop = Row(new(_bar.Bounds.X - 6 * _s - w, MathF.Round(y), w, h), row);
+        float w = (3 * Cell + 2 * Pad) * _s, h = RowHeight * _s, m = 3 * Margin * _s;
+        var holes = Holes;
+        if (_pill != Panel.None && Free(_pill.Bounds)) return;
+        var room = Vector2.Max(Vector2.Zero, new(area.Width - 2 * m - w, area.Height - 2 * m - h));
+        var places = from ix in Enumerable.Range(0, Steps + 1)
+                     from iy in Enumerable.Range(0, Steps + 1)
+                     let at = new Vector2(ix, iy) / Steps
+                     orderby Vector2.DistanceSquared(at * room, new Vector2(0.5f, 1) * room)
+                     select new Rect(MathF.Round(area.X + m + at.X * room.X), MathF.Round(area.Y + m + at.Y * room.Y), w, h);
+        var all = places.ToList();
+        var bounds = all.Where(Free).Concat(all.Where(p => !Overlap(p, _bar.Bounds))).Append(all[0]).First();
+        _pill = Row(bounds, [new(Act.Bin), new(Act.Reset), new(Act.Done)]);
+
+        bool Free(Rect p) => !Overlap(p, Grown(_bar.Bounds, Gap * _s)) && holes.All(hole => Distance(p, hole.Center) > (HandleRadius + 4) * _s);
     }
 
     Panel Row(Rect bounds, Item[] items) => new(bounds, [.. items.Select((item, i) => new Button(item, Square(bounds.X + (Pad + i * Cell) * _s, bounds.Y + Pad * _s)))]);
@@ -132,14 +152,16 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
 
     IEnumerable<Panel> Panels()
     {
-        if (_open != Act.None) yield return _pop;
+        if (Drawing && _open != Act.None) yield return _pop;
+        if (Drawing) yield return _draw;
         yield return _bar;
         if (Placing) yield return _pill;
     }
 
     bool OverPanel(Vector2 p) => Panels().Any(panel => Contains(panel.Bounds, p));
     Item Hit(Vector2 p) => Panels().SelectMany(panel => panel.Buttons).FirstOrDefault(b => Contains(b.Rect, p)).Item;
-    HoleView? HandleAt(Vector2 p) => Holes.Where(h => Vector2.Distance(h.Center, p) <= HandleRadius * _s * 1.2f).OrderBy(h => Vector2.Distance(h.Center, p)).Cast<HoleView?>().FirstOrDefault();
+    /// <summary>The nearest handle; of two at the same place the one drawn on top.</summary>
+    HoleView? HandleAt(Vector2 p) => Holes.Reverse().Where(h => Vector2.Distance(h.Center, p) <= HandleRadius * _s * 1.2f).OrderBy(h => Vector2.Distance(h.Center, p)).Cast<HoleView?>().FirstOrDefault();
     bool OverBin(Vector2 p) => Holes.Count > 1 && Distance(_pill.Buttons[0].Rect, p) < 8 * _s;
 
     public bool OnPointer(in PointerEvent e)
@@ -152,17 +174,21 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
                 return false;
             case PointerKind.Cancel:
                 EndDrag(true);
+                EndMove(false);
                 (_pointer, _pressed) = (null, default);
                 return false;
             case PointerKind.Move:
                 _pointer = e.Position;
-                if (_drag is { } d) scene.Holes.Move(d.Id, KeepClear(e.Position + d.Offset));
+                if (_drag is { } d) scene.Holes.Move(d.Id, e.Position + d.Offset);
+                if (_grab is { } grab) MoveBar(e.Position, grab);
                 break;
-            case PointerKind.Down when _drag is null && _pressed == default:
+            case PointerKind.Down when _drag is null && _grab is null && _pressed == default:
                 _pointer = e.Position;
                 if (OverPanel(e.Position))
                 {
-                    if (left) _pressed = Hit(e.Position);
+                    if (!left) return true;
+                    _pressed = Hit(e.Position);
+                    if (Contains(_bar.Bounds, e.Position)) (_grab, _grabStart) = (e.Position - new Vector2(_bar.Bounds.X, _bar.Bounds.Y), e.Position);
                     return true;
                 }
                 Open(Act.None);
@@ -176,8 +202,14 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
                     EndDrag(false);
                     if (remove) scene.Holes.Remove(held.Id);
                 }
-                else if (_pressed != default)
+                else if (_moving)
                 {
+                    EndMove(true);
+                    return true;
+                }
+                else if (_pressed != default || _grab is not null)
+                {
+                    _grab = null;
                     var pressed = _pressed;
                     _pressed = default;
                     if (Hit(e.Position) == pressed) Do(pressed);
@@ -185,7 +217,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
                 }
                 break;
         }
-        return _drag is not null || _pressed != default || OverPanel(e.Position) || Placing && e.Button != PointerButton.Right;
+        return _drag is not null || _grab is not null || _pressed != default || OverPanel(e.Position) || Placing && e.Button != PointerButton.Right;
     }
 
     void Do(Item item)
@@ -197,12 +229,11 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         switch (item.Act)
         {
             case Act.Hand: tools.Active = Tool.Hand; break;
-            case Act.Pen: tools.Active = Tool.Pen; break;
-            case Act.Eraser: tools.Active = Tool.Eraser; break;
+            case Act.Draw: tools.Active = Tool.Pen; break;
+            case Act.Eraser: tools.Active = tools.Active == Tool.Eraser ? Tool.Pen : Tool.Eraser; break;
             case Act.Color or Act.Thickness: if (open != item.Act) Open(item.Act); break;
-            // Whoever picks a colour or a thickness wants to draw with it.
             case Act.PickColor: tools.Color = item.Index; tools.Active = Tool.Pen; break;
-            case Act.PickThickness: tools.Thickness = item.Index; if (tools.Active != Tool.Eraser) tools.Active = Tool.Pen; break;
+            case Act.PickThickness: tools.Thickness = item.Index; break; // The eraser has one, too.
             case Act.Release: app.Post(Command.ReleaseDrawing); break;
             case Act.Clear: app.Post(Command.ClearAll); break;
             case Act.Holes when !Placing: (module.ToolBeforePlacement, tools.Active) = (tools.Active, Tool.PlaceHoles); break;
@@ -211,10 +242,37 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         }
     }
 
+    void MoveBar(Vector2 p, Vector2 grab)
+    {
+        if (!_moving && Vector2.Distance(p, _grabStart) < DragThreshold * scene.DpiScale) return;
+        (_moving, _pressed) = (true, default);
+        LayoutBars(PlaceOf(p - grab));
+    }
+
+    void EndMove(bool keep)
+    {
+        bool moved = _moving;
+        (_grab, _moving) = (null, false);
+        if (!moved) return;
+        if (keep) app.Settings.Update(s => s.WithToolbarPlace(scene.Id, PlaceOf(new(_bar.Bounds.X, _bar.Bounds.Y))));
+        else LayoutBars(app.Settings.Current.ToolbarPlaceFor(scene.Id));
+    }
+
+    Anchor PlaceOf(Vector2 corner)
+    {
+        var (from, room) = BarRoom(_bar.Bounds.Width, _bar.Bounds.Height);
+        var at = (corner - from) / Vector2.Max(room, Vector2.One);
+        return new Anchor(at.X, at.Y).Clamped();
+    }
+
     void Grab(Vector2 p)
     {
         if (HandleAt(p) is { } hole) _drag = new(hole.Id, hole.Center - p, hole.Center);
-        else if (scene.Holes.Place(KeepClear(p)) is >= 0 and var id) _drag = new(id, default, KeepClear(p)); // A new hole can be dragged on at once.
+        else
+        {
+            var spot = FreeSpot(p, -1);
+            if (scene.Holes.Place(spot) is >= 0 and var id) _drag = new(id, spot - p, spot); // A new hole can be dragged on at once.
+        }
         if (_drag is not null) scene.Holes.Dragging = true;
     }
 
@@ -223,11 +281,35 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         if (_drag is not { } d) return;
         _drag = null;
         if (putBack) scene.Holes.Move(d.Id, d.Start);
+        else if (Holes.FirstOrDefault(h => h.Id == d.Id) is { DiskRadius: > 0 } hole && FreeSpot(hole.Center, d.Id) is var spot && spot != hole.Center) scene.Holes.Move(d.Id, spot);
         scene.Holes.Dragging = false;
     }
 
-    /// <summary>Under the toolbar a handle could not be grabbed again.</summary>
-    Vector2 KeepClear(Vector2 p) => Distance(_bar.Bounds, p) < HandleRadius * _s ? p with { X = _bar.Bounds.X - HandleRadius * _s } : p;
+    /// <summary>The nearest place where the handle of a hole touches no other handle and no bar, so that it can be grabbed again.</summary>
+    Vector2 FreeSpot(Vector2 wish, int id)
+    {
+        float r = HandleRadius * _s, apart = 2 * r + 4 * _s;
+        var others = Holes.Where(h => h.Id != id).ToList();
+        var area = scene.WorkArea;
+        // HoleList keeps holes off the edges of the display; stay inside its limits, or it would push a hole back onto another one.
+        Vector2 size = new(scene.Width, scene.Height), low = Limit(0), high = Limit(1);
+        low = Vector2.Max(low, new(area.X + r, area.Y + r));
+        high = Vector2.Max(low, Vector2.Min(high, new(area.X + area.Width - r, area.Y + area.Height - r)));
+        for (float d = 0; d < size.Length(); d += r / 6)
+        {
+            int count = d == 0 ? 1 : 72;
+            for (int i = 0; i < count; i++)
+            {
+                var p = wish + d * new Vector2(MathF.Cos(i * MathF.Tau / count), MathF.Sin(i * MathF.Tau / count));
+                if (d == 0) p = Vector2.Clamp(p, low, high);
+                else if (p != Vector2.Clamp(p, low, high)) continue;
+                if (others.All(h => Vector2.Distance(h.Center, p) >= apart) && Distance(_bar.Bounds, p) > r && Distance(_pill.Bounds, p) > r) return p;
+            }
+        }
+        return wish;
+
+        Vector2 Limit(float end) { var h = new Hole(0, end, end).Clamped(); return new Vector2(h.X, h.Y) * size; }
+    }
 
     // ----- Frame
 
@@ -235,10 +317,11 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     {
         if (!Placing) EndDrag(false); // Another display can change the tool.
         // The router keeps a Leave to itself during another layer's drag, so ask the cursor as well.
-        var pointer = scene.Cursor.Inside || _drag is not null || _pressed != default ? _pointer : null;
+        var pointer = scene.Cursor.Inside || _drag is not null || _grab is not null || _pressed != default ? _pointer : null;
+        if (!Drawing) _open = Act.None;
         if (Placing && _drag is null) LayoutPill();
 
-        var hover = pointer is { } at && _drag is null ? Hit(at) : default;
+        var hover = pointer is { } at && _drag is null && !_moving ? Hit(at) : default;
         if (hover != _hover)
         {
             _hoverTime = _tipFade > 0.3f && hover != default ? TipDelay : 0; // Moving along the icons shows the next tooltip at once.
@@ -248,16 +331,17 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         bool showTip = hover != default && _hoverTime >= TipDelay && _pressed == default;
         if (showTip) _tip = hover;
 
-        bool near = Placing || _open != Act.None || pointer is { } p && Distance(_bar.Bounds, p) < NearDistance * _s;
+        bool near = Placing || _moving || _open != Act.None || pointer is { } p && Panels().Any(panel => Distance(panel.Bounds, p) < NearDistance * _s);
         // Every fade must run, hence | instead of ||.
         bool moving = Ease(ref _barFade, near ? 1 : Faint, frame.RealDt, near ? 12 : 4)
+            | Ease(ref _drawFade, Drawing ? 1 : 0, frame.RealDt, 16)
             | Ease(ref _popFade, _open != Act.None ? 1 : 0, frame.RealDt, 18)
             | Ease(ref _pillFade, Placing ? 1 : 0, frame.RealDt, 12)
             | Ease(ref _tipFade, showTip ? 1 : 0, frame.RealDt, 18)
             | hover != default && _pressed == default && _hoverTime is >= 0 and < TipDelay;
         if (moving) scene.RequestRedraw();
 
-        if (_drag is not null) scene.Pointer = Pointer.Move;
+        if (_drag is not null || _moving || hover.Act == Act.Grip) scene.Pointer = Pointer.Move;
         else if (pointer is not { } q) { }
         else if (hover != default) scene.Pointer = Enabled(hover) ? Pointer.Hand : Pointer.Arrow;
         else if (OverPanel(q)) scene.Pointer = Pointer.Arrow;
@@ -271,8 +355,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         return value != target;
     }
 
-    /// <summary>The last hole cannot be removed. The contracts do not tell whether there is anything to release or clear, so those stay as they are.</summary>
-    /// <summary>Release and clear act on every display.</summary>
+    /// <summary>The last hole cannot be removed. Release and clear act on every display.</summary>
     bool Enabled(Item item) => item.Act switch
     {
         Act.Bin => Holes.Count > 1,
@@ -290,7 +373,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     bool Active(Item item) => item.Act switch
     {
         Act.Hand => app.Tools.Active == Tool.Hand,
-        Act.Pen => app.Tools.Active == Tool.Pen,
+        Act.Draw => Drawing,
         Act.Eraser => app.Tools.Active == Tool.Eraser,
         Act.Holes => Placing,
         Act.Color or Act.Thickness => _open == item.Act,
@@ -302,8 +385,9 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
 
     static string Tip(Item item) => item.Act switch
     {
-        Act.Hand => "Hand: drag and throw objects",
-        Act.Pen => "Pen",
+        Act.Grip => "Drag to move the toolbar",
+        Act.Hand => "Drag and throw objects",
+        Act.Draw => "Draw",
         Act.Eraser => "Eraser",
         Act.Color => "Pen colour",
         Act.Thickness => "Thickness",
@@ -324,17 +408,19 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         var paint = module.Painter!;
         if (_pillFade > 0)
         {
-            foreach (var hole in frame.Holes)
+            foreach (var hole in frame.Holes.OrderBy(h => h.Id == _drag?.Id)) // The held one on top.
             {
                 bool held = _drag?.Id == hole.Id;
                 DrawHandle(paint, hole.Center, held, Icons.Move, held && Active(new(Act.Bin)) ? 0.3f : _pillFade);
             }
-            if (Placing && _drag is null && frame.Holes.Count < HoleList.Max && scene.Cursor.Inside && _pointer is { } p && !OverPanel(p) && HandleAt(p) is null)
-                DrawHandle(paint, KeepClear(p), false, Icons.Add, 0.55f);
+            if (Placing && _drag is null && !_moving && frame.Holes.Count < HoleList.Max && scene.Cursor.Inside && _pointer is { } p && !OverPanel(p) && HandleAt(p) is null)
+                DrawHandle(paint, FreeSpot(p, -1), false, Icons.Add, 0.55f);
             DrawPanel(paint, _pill, _pillFade);
         }
+        // Each row slides out from under the one before.
+        if (_popFade > 0) DrawPanel(paint, _pop, _popFade * _drawFade, _popFade);
+        if (_drawFade > 0) DrawPanel(paint, _draw, _drawFade * _barFade, _drawFade);
         DrawPanel(paint, _bar, _barFade);
-        if (_popFade > 0) DrawPanel(paint, _pop, _popFade);
         if (_tipFade > 0) DrawTip(paint);
     }
 
@@ -348,11 +434,15 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         DrawGlyph(paint, icon, center, opacity);
     }
 
-    void DrawPanel(Painter paint, Panel panel, float opacity)
+    void DrawPanel(Painter paint, Panel panel, float opacity, float open = 1)
     {
+        var d2d = paint.Gpu.D2D;
+        var before = d2d.Transform;
+        d2d.Transform = Matrix3x2.CreateTranslation(0, (_up ? Slide : -Slide) * (1 - open) * _s) * before;
         paint.Plate(panel.Bounds, Corner * _s, Math.Max(1, _s), opacity);
         foreach (var (item, rect) in panel.Buttons)
         {
+            if (item.Act == Act.Grip) { DrawGrip(paint, rect, opacity * (_moving || item == _hover ? 0.9f : 0.4f)); continue; }
             bool active = Active(item), enabled = Enabled(item), hover = item == _hover && enabled;
             float inset = 2 * _s;
             var inner = new Rect(rect.X + inset, rect.Y + inset, rect.Width - 2 * inset, rect.Height - 2 * inset);
@@ -361,6 +451,12 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
             if (active) paint.Outline(inner, (Corner - 3) * _s, 1.2f * _s, Painter.White, 0.65f * opacity);
             DrawIcon(paint, item, new(rect.X + rect.Width / 2, rect.Y + rect.Height / 2), opacity * (enabled ? 1 : 0.35f));
         }
+        d2d.Transform = before;
+    }
+
+    void DrawGrip(Painter paint, Rect r, float alpha)
+    {
+        for (int i = 0; i < 6; i++) paint.Disc(new(r.X + r.Width / 2 + (i % 2 * 5 - 1.5f) * _s, r.Y + r.Height / 2 + (i / 2 - 1) * 5.5f * _s), 1.15f * _s, Painter.White, alpha);
     }
 
     void DrawIcon(Painter paint, Item item, Vector2 c, float alpha)
@@ -380,7 +476,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
             default:
                 DrawGlyph(paint, item.Act switch
                 {
-                    Act.Hand => Icons.Hand, Act.Pen => Icons.Pen, Act.Eraser => Icons.Eraser, Act.Clear or Act.Bin => Icons.Bin, Act.Reset => Icons.Reset, _ => Icons.Done,
+                    Act.Hand => Icons.Hand, Act.Draw => Icons.Pen, Act.Eraser => Icons.Eraser, Act.Clear or Act.Bin => Icons.Bin, Act.Reset => Icons.Reset, _ => Icons.Done,
                 }, c, alpha);
                 break;
         }
@@ -398,20 +494,32 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         paint.Text(TextLayout(glyph, _iconFont!, box), center - new Vector2(box / 2), alpha);
     }
 
-    /// <summary>Beside the bar and its pop-outs, above or below the placement buttons, always inside the work area.</summary>
+    /// <summary>Above or below its row, beyond every open bar and always inside the work area.</summary>
     void DrawTip(Painter paint)
     {
-        var panel = _tip.Act is Act.PickColor or Act.PickThickness ? _pop : _tip.Act >= Act.Bin ? _pill : _bar;
-        if (panel.Buttons.FirstOrDefault(b => b.Item == _tip) is not { Item.Act: not Act.None } button) return;
-        float s = scene.DpiScale, gap = 8 * s;
+        var open = Panels().ToList();
+        if (open.Find(p => p.Buttons.Any(b => b.Item == _tip)) is not { } panel) return;
+        var button = panel.Buttons.First(b => b.Item == _tip).Rect;
+        float s = scene.DpiScale, gap = 7 * s;
         var layout = TextLayout(Tip(_tip), _tipFont!, 0);
         var size = new Vector2(layout.Metrics.Width + 18 * s, layout.Metrics.Height + 10 * s);
         var area = scene.WorkArea;
-        var middle = new Vector2(button.Rect.X + button.Rect.Width / 2, button.Rect.Y + button.Rect.Height / 2) - size / 2;
-        float above = panel.Bounds.Y - gap - size.Y, below = panel.Bounds.Y + panel.Bounds.Height + gap;
-        var at = panel == _bar ? new Vector2((_open != Act.None ? _pop.Bounds.X : panel.Bounds.X) - gap - size.X, middle.Y)
-            : new Vector2(middle.X, above >= area.Y ? above : below);
-        at = Vector2.Clamp(at, new(area.X, area.Y), Vector2.Max(new(area.X, area.Y), new(area.X + area.Width - size.X, area.Y + area.Height - size.Y)));
+        float x = Math.Clamp(button.X + (button.Width - size.X) / 2, area.X, Math.Max(area.X, area.X + area.Width - size.X));
+        float above = Beyond(true), below = Beyond(false);
+        // The nearer side, unless it leaves the display.
+        bool up = above >= area.Y && (below + size.Y > area.Y + area.Height || panel.Bounds.Y - above <= below - panel.Bounds.Y);
+        var at = new Vector2(x, up ? above : below);
+
+        float Beyond(bool up)
+        {
+            var from = panel.Bounds;
+            while (true)
+            {
+                float y = up ? from.Y - gap - size.Y : from.Y + from.Height + gap;
+                if (open.Find(p => Overlap(p.Bounds, new(x, y, size.X, size.Y))) is not { } next) return y;
+                from = next.Bounds;
+            }
+        }
         at = new(MathF.Round(at.X), MathF.Round(at.Y));
         paint.Plate(new(at.X, at.Y, size.X, size.Y), 6 * s, Math.Max(1, s), _tipFade, 0.8f);
         paint.Text(layout, at + new Vector2(9, 5) * s, _tipFade);
@@ -420,6 +528,8 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     IDWriteTextLayout TextLayout(string text, IDWriteTextFormat format, float box) =>
         _texts.TryGetValue(text, out var layout) ? layout : _texts[text] = module.Painter!.Gpu.DWrite.CreateTextLayout(text, format, box, box);
 
+    static Rect Grown(Rect r, float by) => new(r.X - by, r.Y - by, r.Width + 2 * by, r.Height + 2 * by);
+    static bool Overlap(Rect a, Rect b) => a.X < b.X + b.Width && b.X < a.X + a.Width && a.Y < b.Y + b.Height && b.Y < a.Y + a.Height;
     static bool Contains(Rect r, Vector2 p) => p.X >= r.X && p.Y >= r.Y && p.X < r.X + r.Width && p.Y < r.Y + r.Height;
     static float Distance(Rect r, Vector2 p) => Vector2.Distance(p, Vector2.Clamp(p, new(r.X, r.Y), new(r.X + r.Width, r.Y + r.Height)));
 }
