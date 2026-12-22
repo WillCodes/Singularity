@@ -1,58 +1,78 @@
 using Singularity.Rendering;
 using Vortice.Direct3D11;
+using Vortice.DXGI;
+using Vortice.Mathematics;
 
 namespace Singularity.BlackHole;
 
-/// <summary>Phase 0 stub, to be replaced by 1A: an animated test pattern that shows holes, size rule, light colour and cursor.</summary>
+/// <summary>Shaders, the gas texture and the bakes, which scenes of equal size with equal holes share. The pictures come from <see cref="HoleLayer"/>.</summary>
 sealed class HoleModule(App app) : IHoleModule
 {
-    /// <summary>Matches the cbuffer in TestPattern.hlsl.</summary>
-    struct Constants
-    {
-        public Vector4 Hole0, Hole1; // Centre in target pixels, disk radius, 1 if present.
-        public Vector4 Light;        // Linear rgb, time.
-        public Vector4 Cursor;       // Position in target pixels, speed in pixels per second, 1 if inside.
-    }
-
+    readonly List<Bake> _bakes = [];
+    readonly List<IDisposable> _resources = [];
     Gpu? _gpu;
-    ID3D11PixelShader? _shader;
-    ID3D11Buffer? _constants;
+
+    public Gpu Gpu => _gpu!;
+    public ID3D11ComputeShader BakeShader { get; private set; } = null!;
+    public ID3D11PixelShader Disk { get; private set; } = null!;
+    public ID3D11PixelShader DiskWake { get; private set; } = null!;
+    public ID3D11PixelShader First { get; private set; } = null!;
+    public ID3D11PixelShader Down { get; private set; } = null!;
+    public ID3D11PixelShader Up { get; private set; } = null!;
+    public ID3D11PixelShader Composite { get; private set; } = null!;
+    public ID3D11PixelShader CompositeWake { get; private set; } = null!;
+    public ID3D11PixelShader Wake { get; private set; } = null!;
+    public ID3D11Buffer Constants { get; private set; } = null!;
+    public ID3D11SamplerState[] Samplers { get; private set; } = [];
+    public ID3D11BlendState Add { get; private set; } = null!;
+    public Surface Gas { get; private set; } = null!;
+
+    public IHoleLayer CreateLayer(Scene scene) => new HoleLayer(app, this, scene);
 
     public void CreateResources(Gpu gpu)
     {
         _gpu = gpu;
-        _shader = gpu.PixelShader("TestPattern.hlsl", "PSMain");
-        _constants = gpu.ConstantBuffer<Constants>();
+        T Own<T>(T resource) where T : IDisposable { _resources.Add(resource); return resource; }
+        ID3D11PixelShader Frame(string entry) => Own(gpu.PixelShader("HoleFrame.hlsl", entry));
+        BakeShader = Own(gpu.ComputeShader("HoleBake.hlsl", "CSBake"));
+        (Disk, DiskWake, Composite, CompositeWake) = (Frame("PSDisk"), Frame("PSDiskWake"), Frame("PSComposite"), Frame("PSCompositeWake"));
+        (First, Down, Up, Wake) = (Frame("PSFirst"), Frame("PSDown"), Frame("PSUp"), Frame("PSWake"));
+        Constants = Own(gpu.ConstantBuffer<FrameConstants>());
+        Add = Own(gpu.Device.CreateBlendState(new BlendDescription(Blend.One, Blend.One)));
+        ID3D11SamplerState Sampler(Filter filter, TextureAddressMode mode, uint anisotropy = 1) =>
+            Own(gpu.Device.CreateSamplerState(new SamplerDescription(filter, mode, mode, mode, 0, anisotropy, ComparisonFunction.Never, new Color4(0, 0, 0, 0), 0, float.MaxValue)));
+        Samplers = [Sampler(Filter.MinMagMipLinear, TextureAddressMode.Clamp), Sampler(Filter.Anisotropic, TextureAddressMode.Wrap, 6), Sampler(Filter.MinMagMipLinear, TextureAddressMode.Border)];
+
+        Gas = Own(new Surface(gpu, Format.R8G8_UNorm, 2048, 1024, BindFlags.RenderTarget, mips: true));
+        using var draw = gpu.PixelShader("HoleNoise.hlsl", "PSNoise");
+        gpu.Context.OMSetRenderTargets(Gas.Target!);
+        gpu.Context.RSSetViewport(0, 0, Gas.Width, Gas.Height);
+        gpu.DrawFullscreen(draw);
+        gpu.Context.ClearState();
+        gpu.Context.GenerateMips(Gas.Source);
     }
 
     public void ReleaseResources()
     {
-        _shader?.Dispose(); _constants?.Dispose();
-        (_gpu, _shader, _constants) = (null, null, null);
+        foreach (var bake in _bakes) bake.Dispose(); // Empty already, unless a layer failed to give one back.
+        foreach (var r in _resources) r.Dispose();
+        _bakes.Clear(); _resources.Clear();
+        _gpu = null;
     }
 
-    public IHoleLayer CreateLayer(Scene scene) => new Layer(app, this, scene);
-
-    sealed class Layer(App app, HoleModule module, Scene scene) : IHoleLayer
+    /// <summary>The bake for these holes, perhaps unfinished. Give it back with <see cref="Return"/>.</summary>
+    public Bake Take(BakeKey key)
     {
-        public void CreateResources(Gpu gpu) { }
-        public void ReleaseResources() { }
-        public void SurfaceChanged() { }
+        var bake = _bakes.Find(b => b.Key == key);
+        if (bake is null) _bakes.Add(bake = new Bake(Gpu, BakeShader, key, draft: false));
+        bake.Users++;
+        return bake;
+    }
 
-        public void Draw(Frame frame)
-        {
-            float scale = scene.RenderScale;
-            Vector4 Hole(int i) => i < frame.Holes.Count ? new(frame.Holes[i].Center * scale, frame.Holes[i].DiskRadius * scale, 1) : default;
-            bool wake = !frame.Paused && app.Tools.Active is not (Tool.Pen or Tool.Eraser);
-            var gpu = module._gpu!;
-            gpu.Update(module._constants!, new Constants
-            {
-                Hole0 = Hole(0), Hole1 = Hole(1),
-                Light = new(frame.Settings.LightColor.ToLinear(), (float)(frame.Time % 3600)),
-                Cursor = new(scene.Cursor.Position * scale, scene.Cursor.Velocity.Length() * frame.Settings.MouseEffect, scene.Cursor.Inside && wake ? 1 : 0),
-            });
-            gpu.Context.PSSetConstantBuffer(0, module._constants!);
-            gpu.DrawFullscreen(module._shader!);
-        }
+    public void Return(Bake? bake)
+    {
+        if (bake is null || --bake.Users > 0) return;
+        _bakes.Remove(bake);
+        bake.Dispose();
     }
 }
