@@ -294,7 +294,7 @@ public sealed class Shock(Vector2 center, float strength, int number)
 {
     public const int Max = 10;
     /// <summary>How fast Age runs, before and after the blast. All times below are in seconds of Age.</summary>
-    public const float BreathSpeed = 1.35f, Speed = 1.8f;
+    public const float BreathSpeed = 1.35f, Speed = 2.5f;
     /// <summary>Seconds in which the hole draws the gas in before the blast; Age is negative then.</summary>
     public const float Breath = 0.5f;
     /// <summary>Seconds until the wave has left any display, and until the last strand it tore off is gone.</summary>
