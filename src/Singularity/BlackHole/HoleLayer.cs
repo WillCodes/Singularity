@@ -1,6 +1,8 @@
 using Singularity.Rendering;
+using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
+using Vortice.Mathematics;
 
 namespace Singularity.BlackHole;
 
@@ -9,20 +11,20 @@ struct FrameConstants
 {
     public Vector4 Region, Phase0, Phase1;
     public Vector3 Light; public float Power;
-    public Vector2 Holes; public float Range, Aspect;
+    public int PixelsX, PixelsY, PixelsWidth, PixelsHeight;
     public Vector4 Stroke;
     public Vector2 Stir; public float Decay, Blend;
-    public float WakeSize;
+    public float WakeSize, Aspect, Haze, GlowPower;
 }
 
 /// <summary>The background of one display.</summary>
 sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
 {
     /// <summary>A bake while a hole is dragged, and while the sharp one is not ready, has 1 / DraftDivisor of the resolution.</summary>
-    const int DraftDivisor = 3;
+    static int DraftDivisor(Frame frame) => frame.Holes.Count > 2 ? 3 : 2;
     /// <summary>GPU milliseconds per frame for a sharp bake, so that the desktop stays smooth meanwhile.</summary>
     const double BakeBudget = 3;
-    /// <summary>Seconds a copy of the gas pattern lives, and for how long it was already sheared when it starts.</summary>
+    /// <summary>Seconds a copy of the gas pattern lives, and for how long it was already sheared when it starts. In time of the gas, which runs faster with DiskSpeed.</summary>
     const double PatternLife = 16, PatternAge = 5;
     /// <summary>Seconds after the last movement when the wake is over, and how fast it fades.</summary>
     const float WakeLife = 1.5f, WakeFade = 0.33f;
@@ -32,17 +34,18 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     Surface? _disk;
     Bake? _sharp, _draft;
     GpuTimer? _bakeTimer, _frameTimer, _draftTimer;
-    double _workCost, _bakeCost, _longestStep;
+    double _bakeCost, _longestStep;
     int _bakeSteps;
     int _workPerFrame;
     float _wakeAge;
+    readonly GasCopy[] _gas = [new(0), new(1000.5)];
     readonly List<double> _frameCosts = [];
 
     public void CreateResources(Gpu gpu)
     {
         _bakeTimer = new(gpu);
         if (HoleDebug.Timing) (_frameTimer, _draftTimer) = (new(gpu), new(gpu));
-        (_workPerFrame, _workCost, _wakeAge) = (40, 0, WakeLife);
+        (_workPerFrame, _wakeAge) = (1000, WakeLife);
     }
 
     public void ReleaseResources()
@@ -66,9 +69,9 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         ReleaseSurfaces();
         _wakeAge = WakeLife;
         // The glow: a quarter of the picture, and ever smaller copies that spread it further.
-        for (int size = 4; size == 4 || Math.Min(scene.RenderWidth, scene.RenderHeight) / size >= 6; size *= 2)
+        for (int size = 4; size == 4 || Math.Min(scene.RenderWidth, scene.RenderHeight) / size >= 3; size *= 2)
         {
-            _glow.Add(new(module.Gpu, Format.R11G11B10_Float, scene.RenderWidth / size, scene.RenderHeight / size, BindFlags.RenderTarget));
+            _glow.Add(new(module.Gpu, Format.R16G16B16A16_Float, scene.RenderWidth / size, scene.RenderHeight / size, BindFlags.RenderTarget));
         }
     }
 
@@ -76,6 +79,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     {
         var context = module.Gpu.Context;
         var target = module.Gpu.Target;
+        foreach (var copy in _gas) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
         var bake = Prepare(frame);
         _frameTimer?.Begin();
 
@@ -84,7 +88,9 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             _disk?.Dispose();
             _disk = new(module.Gpu, Format.R16G16B16A16_Float, bake.Region.Width, bake.Region.Height, BindFlags.RenderTarget);
         }
+        float haze = frame.Settings.Haze, unit = bake.Key.Scale * scene.RenderWidth / bake.Key.Width;
         var constants = Describe(frame, bake);
+        constants.GlowPower = GlowWeight(0);
         bool wake = StirWake(frame, ref constants);
         module.Gpu.Update(module.Constants, constants);
         context.PSSetConstantBuffer(0, module.Constants);
@@ -103,25 +109,44 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         context.PSSetShaderResource(1, bake.Data.Source);
         context.PSSetShaderResource(2, module.Gas.Source);
         context.PSUnsetShaderResource(3);
-        Pass(_disk, wake ? module.DiskWake : module.Disk);
+        context.PSSetShaderResource(4, bake.Index.Source);
+        context.OMSetRenderTargets(_disk.Target!);
+        context.ClearRenderTargetView(_disk.Target!, default);
+        context.RSSetViewport(0, 0, _disk.Width, _disk.Height);
+        context.IASetInputLayout(null);
+        context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        context.VSSetShader(module.Tile);
+        context.VSSetConstantBuffer(0, module.Constants);
+        context.VSSetShaderResource(7, bake.List);
+        context.PSSetShader(wake ? module.DiskWake : module.Disk);
+        context.DrawInstanced(6, (uint)bake.Tiles, 0, 0);
 
         context.OMSetRenderTargets(_glow[0].Target!);
         context.PSSetShaderResource(3, _disk.Source);
         Pass(_glow[0], module.First);
         for (int i = 1; i < _glow.Count; i++) Spread(i - 1, i, module.Down);
-        context.OMSetBlendState(module.Add);
-        for (int i = _glow.Count - 1; i > 0; i--) Spread(i, i - 1, module.Up);
+        for (int i = _glow.Count - 1; i > 0; i--)
+        {
+            context.OMSetBlendState(module.Add, new Color4(GlowWeight(i) / GlowWeight(i - 1)));
+            Spread(i, i - 1, module.Up);
+        }
         context.OMSetBlendState(null);
 
         context.OMSetRenderTargets(target);
         context.RSSetViewport(0, 0, scene.RenderWidth, scene.RenderHeight);
-        context.PSSetShaderResource(4, bake.Sky.Source);
         context.PSSetShaderResource(5, _glow[0].Source);
         module.Gpu.DrawFullscreen(wake ? module.CompositeWake : module.Composite);
         context.PSUnsetShaderResources(0, 7); // They are drawn into again in the next frame.
         _frameTimer?.End(wake ? 1 : 0);
         if (_frameTimer is not null) Report(bake);
 
+        // How much of a level ends up in the picture. The haze takes most from those that spread the light by about the size of a
+        // shadow, so it surrounds a small hole as it does a large one; the coarsest is for it alone.
+        float GlowWeight(int level)
+        {
+            float octaves = MathF.Log2(4 * (1 << level) / unit / 2.5f);
+            return (Math.Min(_glow[level].Width, _glow[level].Height) < 6 ? 0 : 0.125f) + haze * 1.6f * MathF.Exp(-octaves * octaves / (octaves < 0 ? 6 : 2));
+        }
         void Spread(int from, int to, ID3D11PixelShader shader)
         {
             context.PSUnsetShaderResource(5);
@@ -142,10 +167,10 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     /// <summary>The bake to show now. A change shows a draft at once; the sharp one then grows a few tiles per frame and takes over when complete.</summary>
     Bake Prepare(Frame frame)
     {
-        var key = BakeKey.For(scene, frame.Holes, 1);
+        var key = new BakeKey(scene, frame.Holes, 1);
         bool dragging = scene.Holes.Dragging;
-        if (_sharp is not null && (_sharp.Key != key || dragging)) { module.Return(_sharp); _sharp = null; }
-        if (!dragging) 
+        if (_sharp is not null && (!_sharp.Key.Equals(key) || dragging)) { module.Return(_sharp); _sharp = null; }
+        if (!dragging)
         {
             if (_sharp is null) (_bakeCost, _longestStep, _bakeSteps) = (0, 0, 0);
             _sharp ??= module.Take(key);
@@ -154,13 +179,13 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             scene.RequestRedraw(); // Also finish while paused.
         }
 
-        var draftKey = BakeKey.For(scene, frame.Holes, DraftDivisor);
+        var draftKey = new BakeKey(scene, frame.Holes, DraftDivisor(frame));
         if (_draft is null || _draft.Key.Width != draftKey.Width || _draft.Key.Height != draftKey.Height)
         {
             _draft?.Dispose();
-            _draft = new(module.Gpu, module.BakeShader, draftKey, draft: true);
+            _draft = new(module, draftKey, draft: true);
         }
-        else if (_draft.Key != draftKey) _draft.Restart(draftKey);
+        else if (!_draft.Key.Equals(draftKey)) _draft.Restart(draftKey);
         if (!_draft.Done)
         {
             _draftTimer?.Begin();
@@ -174,11 +199,10 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     {
         if (app.IsShot && !HoleDebug.LiveBake)
         {
-            while (!bake.Done) { Timed(bake, 400); module.Gpu.Context.Flush(); }
+            while (!bake.Done) { Timed(bake, 5000); module.Gpu.Context.Flush(); }
             return;
         }
         ReadBakeTimer();
-        if (_workCost > 0) _workPerFrame = (int)Math.Clamp(BakeBudget / _workCost, 1, _workPerFrame * 1.5 + 1);
         Timed(bake, _workPerFrame);
     }
 
@@ -188,32 +212,67 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         _bakeTimer.End(bake.Advance(work));
     }
 
+    /// <summary>Adjusts the work per frame to the budget: at once if it took too long, a little if it was quick.</summary>
     void ReadBakeTimer()
     {
-        while (_bakeTimer!.TryRead(out double ms, out int work)) { _workCost = Math.Max(ms / work, _workCost * 0.9); // Quick to slow down, slow to speed up.
-            _bakeCost += ms; _bakeSteps++; _longestStep = Math.Max(_longestStep, ms); }
+        while (_bakeTimer!.TryRead(out double ms, out int work))
+        {
+            if (ms > BakeBudget) _workPerFrame = Math.Max(1, Math.Min(_workPerFrame, (int)(_workPerFrame * BakeBudget / ms)));
+            else if (ms < BakeBudget * 0.6 && work > _workPerFrame / 2) _workPerFrame = Math.Min(4500, _workPerFrame * 5 / 4 + 1);
+            _bakeCost += ms;
+            _bakeSteps++;
+            _longestStep = Math.Max(_longestStep, ms);
+        }
     }
 
     // ----- Frame
 
+    /// <summary>
+    /// One of the two copies of the gas pattern that replace each other. Everything only ever moves on by small amounts, so a
+    /// new speed never makes the picture jump, and in double precision it is as good after a month as after a minute.
+    /// </summary>
+    sealed class GasCopy
+    {
+        double _cycle, _sheared;
+
+        public GasCopy(double cycle)
+        {
+            _cycle = cycle + HoleDebug.TimeOffset / PatternLife;
+            _sheared = _cycle % 1 * PatternLife + PatternAge;
+        }
+
+        public void Advance(double seconds, double speed)
+        {
+            // Fast gas lives longer, or the copies would replace each other so quickly that it shows; not in proportion, because
+            // it winds up into ever finer rings meanwhile.
+            double before = Math.Floor(_cycle), life = PatternLife * Math.Sqrt(speed);
+            _sheared += seconds * speed;
+            _cycle += seconds * speed / life;
+            if (Math.Floor(_cycle) != before) _sheared = _cycle % 1 * life + PatternAge; // It is invisible now.
+        }
+
+        public Vector4 Constants
+        {
+            get
+            {
+                double number = Math.Floor(_cycle);
+                return new((float)_sheared, (float)Math.Sin(Math.PI * (_cycle - number)), (float)(number * 0.6180339887 % 1), (float)(number * 0.7548776662 % 1));
+            }
+        }
+    }
+
     FrameConstants Describe(Frame frame, Bake bake)
     {
-        // Time only enters as a phase, computed in double precision, so the picture is as good after a month as after a minute.
-        double time = (frame.Time + HoleDebug.TimeOffset) / PatternLife;
-        Vector4 Phase(double t)
-        {
-            double cycle = Math.Floor(t), phase = t - cycle;
-            return new((float)(phase * PatternLife + PatternAge), (float)Math.Sin(Math.PI * phase), (float)(cycle * 0.6180339887 % 1), (float)(cycle * 0.7548776662 % 1));
-        }
         var color = frame.Settings.LightColor.ToLinear();
         float strongest = MathF.Max(color.X, MathF.Max(color.Y, color.Z));
         return new()
         {
             Region = new((float)bake.Region.X / bake.Key.Width, (float)bake.Region.Y / bake.Key.Height, (float)bake.Region.Width / bake.Key.Width, (float)bake.Region.Height / bake.Key.Height),
-            Phase0 = Phase(time), Phase1 = Phase(time + 1000.5),
+            Phase0 = _gas[0].Constants, Phase1 = _gas[1].Constants,
             // A dark colour dims the light, but never so far that the hole is lost.
             Light = strongest > 0.001f ? color / strongest : Vector3.One, Power = 0.25f + 0.75f * MathF.Sqrt(strongest),
-            Holes = bake.Key.Holes, Range = bake.Key.Range, Aspect = (float)scene.RenderWidth / scene.RenderHeight,
+            PixelsX = bake.Region.X, PixelsY = bake.Region.Y, PixelsWidth = bake.Region.Width, PixelsHeight = bake.Region.Height,
+            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze,
         };
     }
 

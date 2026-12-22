@@ -1,5 +1,5 @@
-// What runs every frame: PSDisk colours the baked disk, PSDown and PSUp spread its glow, PSComposite adds the sky and
-// finishes the picture. PSWake keeps the mouse wake. The entry points ending in Wake are used only while there is one.
+// What runs every frame: VSTile and PSDisk colour the baked disks, PSDown and PSUp spread their glow, PSComposite finishes the
+// picture. PSWake keeps the mouse wake. The entry points ending in Wake are used only while there is one.
 #include "HoleGas.hlsl"
 
 cbuffer Frame : register(b0)
@@ -8,22 +8,24 @@ cbuffer Frame : register(b0)
     float4 Phase[2];     // Per copy of the gas pattern: seconds it has been sheared, weight, offset in the texture.
     float3 Light;        // Linear colour, its strongest channel 1.
     float Power;         // How bright that colour is.
-    float2 Holes;        // Along the U axis, as in the bake.
-    float Range;
-    float Aspect;        // Width / height of the picture.
+    int4 Pixels;         // Region in pixels of the bake.
     float4 Stroke;       // Mouse path of this frame, from and to, in picture heights.
     float2 Stir;         // Displacement at the path (picture heights), glow.
     float Decay, Blend;  // Of the wake in this frame.
     float WakeSize;      // Its radius, in picture heights.
+    float Aspect;        // Width / height of the picture.
+    float Haze;
+    float GlowPower;     // Of the finest level of the glow; the others are weighted while they are added up.
 };
 
 Texture2DArray<float2> Position : register(t0);
 Texture2DArray<float4> Data : register(t1);
 Texture2D<float2> Gas : register(t2);
 Texture2D<float4> Source : register(t3);
-Texture2D<float4> Sky : register(t4);
+Texture2D<uint> Index : register(t4);
 Texture2D<float3> Glow : register(t5);
 Texture2D<float4> Wake : register(t6);   // Displacement of the picture in heights, glow.
+StructuredBuffer<BakeTile> Tiles : register(t7);
 SamplerState Linear : register(s0);      // Clamps.
 SamplerState Tiled : register(s1);       // Anisotropic, repeats.
 SamplerState Bordered : register(s2);    // Black outside.
@@ -58,49 +60,49 @@ float2 Pattern(float2 d, float r, float2 width, float seed, float2 stir)
     return sum;
 }
 
-float4 Slice(int slot, float2 q, float4 data, float3 wake)
+float4 Slice(bool ring, uint hole, float2 q, float4 data, float3 wake)
 {
     float2 width = exp2(data.zw * 12 - 8);
-    float share = Share(q, Holes), heat = 0, n = 0;
-    for (int i = 0; i < 2; i++)
-    {
-        float part = i == 0 ? share : 1 - share;
-        if (part <= 0) continue;
-        float2 d = q - float2(i == 0 ? Holes.x : Holes.y, 0);
-        float r = max(length(d), Inner);
-        float2 gas = Pattern(d, r, width, i * 0.37, wake.xy * float2(1.2, 14));
-        n += part * (gas.x * 1.0 + gas.y * 0.6);
-        heat += part * 1.5 * pow(3.4 / r, 1.5);
-    }
+    float r = max(length(q), Inner);
+    float2 gas = Pattern(q, r, width, hole * 0.37, wake.xy * float2(1.2, 14));
     float density = data.x * data.x, g = data.y * 2;
     // Clumps are denser and hotter; exp keeps gaps dark without ever reaching zero.
-    float clump = exp(4.6 * n - 0.6);
-    heat *= g * g * g * clump * (1 + 1.5 * wake.z);
+    float clump = exp(4.6 * (gas.x + gas.y * 0.6) - 0.6);
+    float heat = 1.5 * pow(3.4 / r, 1.5) * g * g * g * clump * (1 + 1.5 * wake.z);
     heat = 3.4 * (1 - exp(-heat / 3.4)); // Keeps detail in the hottest gas.
-    if (slot == 2) heat = max(heat, 0.6) * 1.5; // The photon ring is thinner than a pixel, so let it stand out.
+    if (ring) heat = max(heat, 0.6) * 1.5; // The photon ring is thinner than a pixel, so let it stand out.
     // For those lines density means how much of the pixel they cover, and only a linear weight keeps them even.
-    float alpha = slot == 2 ? density : 1 - exp(-density * 2.6 * (0.45 + 0.55 * clump));
+    float alpha = ring ? density : 1 - exp(-density * 2.6 * (0.45 + 0.55 * clump));
     return float4(Ramp(heat) * alpha, alpha);
 }
 
-float4 Disk(int2 pixel, float2 uv, bool stirred)
+// One square per tile of the bake. `shift` leads from a pixel of the disk picture to its place in the baked textures.
+void VSTile(uint id : SV_VertexID, uint tile : SV_InstanceID, out float4 position : SV_Position, out nointerpolation int2 shift : SHIFT)
 {
-    float4 data[3];
-    float any = 0;
-    int i;
-    [unroll] for (i = 0; i < 3; i++) { data[i] = Data.Load(int4(pixel, i, 0)); any += data[i].x; }
-    if (any == 0) return 0;
-    float3 wake = stirred ? Wake.SampleLevel(Linear, Region.xy + uv * Region.zw, 0).xyz : 0;
-    float4 sum = 0;
-    [unroll] for (i = 0; i < 3; i++) // Front to back.
-    {
-        [branch] if (data[i].x > 0) sum += (1 - sum.a) * Slice(i, (Position.Load(int4(pixel, i, 0)) * 2 - 1) * Range, data[i], wake);
-    }
-    return float4(sum.rgb * Power, sum.a);
+    int2 corner = Tiles[tile].Corner - Pixels.xy;
+    shift = int2(tile % TilesPerRow, tile / TilesPerRow) * TileSize - corner;
+    float2 p = (corner + TileSize * float2(id == 1 || id == 2 || id == 4, id == 2 || id == 4 || id == 5)) / Pixels.zw;
+    position = float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 
-float4 PSDisk(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return Disk(int2(position.xy), uv, false); }
-float4 PSDiskWake(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return Disk(int2(position.xy), uv, true); }
+// Alpha is how dark the shadow is here: nothing behind and no gas in front.
+float4 Disk(int2 pixel, int2 shift, bool stirred)
+{
+    uint index = Index.Load(int3(pixel + shift, 0)), slices, w, h;
+    Data.GetDimensions(w, h, slices);
+    float3 wake = stirred ? Wake.SampleLevel(Linear, Region.xy + (pixel + 0.5) / Pixels.zw * Region.zw, 0).xyz : 0;
+    float4 sum = 0;
+    [loop] for (uint i = 0; i < slices; i++) // Front to back.
+    {
+        int4 from = int4(pixel + shift, i, 0);
+        float4 data = Data.Load(from);
+        [branch] if (data.x > 0) sum += (1 - sum.a) * Slice(i == slices - 1, index >> 4 * i & 15, (Position.Load(from) * 2 - 1) * Range, data, wake);
+    }
+    return float4(sum.rgb * Power, 1 - saturate((index >> 24) / 255.0 + sum.a));
+}
+
+float4 PSDisk(float4 position : SV_Position, nointerpolation int2 shift : SHIFT) : SV_Target { return Disk(int2(position.xy), shift, false); }
+float4 PSDiskWake(float4 position : SV_Position, nointerpolation int2 shift : SHIFT) : SV_Target { return Disk(int2(position.xy), shift, true); }
 
 // ----- Glow
 
@@ -132,12 +134,17 @@ float3 PSUp(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 float3 Composite(float2 pixel, float2 uv, bool stirred)
 {
     float3 wake = stirred ? Wake.SampleLevel(Linear, uv, 0).xyz : 0;
+    // The haze reaches far into empty space, where moving the mouse should change nothing.
+    if (stirred) wake *= lerp(1, smoothstep(0.03, 0.25, dot(Glow.SampleLevel(Linear, uv, 0), float3(0.2126, 0.7152, 0.0722)) * GlowPower), Haze);
     uv += wake.xy * float2(1 / Aspect, 1);
-    float4 sky = Sky.SampleLevel(Linear, uv, 0), disk = Source.SampleLevel(Bordered, (uv - Region.xy) / Region.zw, 0);
-    float3 glow = Glow.SampleLevel(Linear, uv, 0) * 0.13 * lerp(Light, 1, 0.4);
-    float3 color = disk.rgb * (1 + 0.5 * wake.z) + sky.rgb * sky.rgb * 2 * (1 - disk.a);
-    color += glow * lerp(0.3, 1, saturate(sky.a + disk.a)) * (1 + wake.z); // Little of the glow lies in front of the shadow.
-    color += Light * Power * wake.z * 0.012;
+    float4 disk = Source.SampleLevel(Bordered, (uv - Region.xy) / Region.zw, 0);
+    float3 glow = Glow.SampleLevel(Linear, uv, 0) * GlowPower * lerp(Light, 1, 0.4);
+    // Haze is light scattered many times: it loses the deep shades of the gas, and is white where it is strongest.
+    float strength = dot(glow, float3(0.2126, 0.7152, 0.0722));
+    float3 tone = lerp(Light, 1, 0.06 + 0.84 * strength / (strength + 0.45));
+    glow = lerp(glow, tone * strength / dot(tone, float3(0.2126, 0.7152, 0.0722)) / (1 + 0.25 * strength), Haze * 0.9);
+    float3 color = disk.rgb * (1 + 0.5 * wake.z);
+    color += glow * lerp(1, lerp(0.3, 0.12, Haze), disk.a) * (1 + wake.z); // Little of the glow lies in front of the shadow.
     // Filmic curve, then sRGB, then noise of one 8-bit step against banding.
     color = saturate(color * (2.51 * color + 0.03) / (color * (2.43 * color + 0.59) + 0.14));
     color = color <= 0.0031308 ? color * 12.92 : 1.055 * pow(color, 1 / 2.4) - 0.055;

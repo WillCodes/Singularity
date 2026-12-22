@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Singularity.Rendering;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -13,7 +14,9 @@ sealed class HoleModule(App app) : IHoleModule
     Gpu? _gpu;
 
     public Gpu Gpu => _gpu!;
-    public ID3D11ComputeShader BakeShader { get; private set; } = null!;
+    /// <summary>For a single hole, up to four and up to twelve. They take a second or more to compile, so that happens in the background; using one waits for it.</summary>
+    public Task<ID3D11ComputeShader>[] Bakes { get; private set; } = [];
+    public ID3D11VertexShader Tile { get; private set; } = null!;
     public ID3D11PixelShader Disk { get; private set; } = null!;
     public ID3D11PixelShader DiskWake { get; private set; } = null!;
     public ID3D11PixelShader First { get; private set; } = null!;
@@ -24,6 +27,7 @@ sealed class HoleModule(App app) : IHoleModule
     public ID3D11PixelShader Wake { get; private set; } = null!;
     public ID3D11Buffer Constants { get; private set; } = null!;
     public ID3D11SamplerState[] Samplers { get; private set; } = [];
+    /// <summary>Adds the source times the blend factor.</summary>
     public ID3D11BlendState Add { get; private set; } = null!;
     public Surface Gas { get; private set; } = null!;
 
@@ -34,11 +38,18 @@ sealed class HoleModule(App app) : IHoleModule
         _gpu = gpu;
         T Own<T>(T resource) where T : IDisposable { _resources.Add(resource); return resource; }
         ID3D11PixelShader Frame(string entry) => Own(gpu.PixelShader("HoleFrame.hlsl", entry));
-        BakeShader = Own(gpu.ComputeShader("HoleBake.hlsl", "CSBake"));
+        Bakes = [.. new[] { "HoleBake.hlsl", "HoleBakeFour.hlsl", "HoleBakeTwelve.hlsl" }.Select(file => Task.Run(() =>
+        {
+            long start = Stopwatch.GetTimestamp();
+            var shader = gpu.ComputeShader(file, "CSBake");
+            if (HoleDebug.Timing) Log.Write($"Hole: {file} compiled in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms");
+            return shader;
+        }))];
+        Tile = Own(gpu.VertexShader("HoleFrame.hlsl", "VSTile"));
         (Disk, DiskWake, Composite, CompositeWake) = (Frame("PSDisk"), Frame("PSDiskWake"), Frame("PSComposite"), Frame("PSCompositeWake"));
         (First, Down, Up, Wake) = (Frame("PSFirst"), Frame("PSDown"), Frame("PSUp"), Frame("PSWake"));
         Constants = Own(gpu.ConstantBuffer<FrameConstants>());
-        Add = Own(gpu.Device.CreateBlendState(new BlendDescription(Blend.One, Blend.One)));
+        Add = Own(gpu.Device.CreateBlendState(new BlendDescription(Blend.BlendFactor, Blend.One)));
         ID3D11SamplerState Sampler(Filter filter, TextureAddressMode mode, uint anisotropy = 1) =>
             Own(gpu.Device.CreateSamplerState(new SamplerDescription(filter, mode, mode, mode, 0, anisotropy, ComparisonFunction.Never, new Color4(0, 0, 0, 0), 0, float.MaxValue)));
         Samplers = [Sampler(Filter.MinMagMipLinear, TextureAddressMode.Clamp), Sampler(Filter.Anisotropic, TextureAddressMode.Wrap, 6), Sampler(Filter.MinMagMipLinear, TextureAddressMode.Border)];
@@ -56,15 +67,16 @@ sealed class HoleModule(App app) : IHoleModule
     {
         foreach (var bake in _bakes) bake.Dispose(); // Empty already, unless a layer failed to give one back.
         foreach (var r in _resources) r.Dispose();
-        _bakes.Clear(); _resources.Clear();
+        foreach (var shader in Bakes) try { shader.Result.Dispose(); } catch (AggregateException) { } // It failed, as whoever used it knows.
+        _bakes.Clear(); _resources.Clear(); Bakes = [];
         _gpu = null;
     }
 
     /// <summary>The bake for these holes, perhaps unfinished. Give it back with <see cref="Return"/>.</summary>
     public Bake Take(BakeKey key)
     {
-        var bake = _bakes.Find(b => b.Key == key);
-        if (bake is null) _bakes.Add(bake = new Bake(Gpu, BakeShader, key, draft: false));
+        var bake = _bakes.Find(b => b.Key.Equals(key));
+        if (bake is null) _bakes.Add(bake = new Bake(this, key, draft: false));
         bake.Users++;
         return bake;
     }
