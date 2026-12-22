@@ -19,7 +19,8 @@ struct FrameConstants
     public Vector2 Drift; public int ShockCount; public float Unit;
     public Vector4 Tilt;
     public HoleArray Holes;
-    public ShockArray Fronts, Powers;
+    public ShockArray Fronts, Powers, Bursts;
+    public int BurstCount, Loose;
 
     [System.Runtime.CompilerServices.InlineArray(HoleList.Max)] public struct HoleArray { Vector4 _first; }
     [System.Runtime.CompilerServices.InlineArray(Shock.Max)] public struct ShockArray { Vector4 _first; }
@@ -50,13 +51,13 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     /// <summary>The turbulent gas is replaced sooner, before the orbits comb its threads into parallel lines.</summary>
     readonly GasCopy[] _torn = [new(0.25, TornLife, TornAge), new(1000.75, TornLife, TornAge)];
     const double TornLife = 11, TornAge = 1;
-    /// <summary>Strands that have left the disk, over the whole picture. Exists once Chaos is high enough for any.</summary>
+    /// <summary>Strands that have left the disk, over the whole picture. Exists while there are any.</summary>
     Surface? _loose;
     /// <summary>Time of the gas as a fraction of StrandPeriod, after which every strand is back where it was.</summary>
     double _strandTime = HoleDebug.TimeOffset / StrandPeriod % 1;
     const double StrandPeriod = 4096; // As in HoleStrand.hlsl.
     /// <summary>At full Chaos, per hole; and vertices of one.</summary>
-    const int Strands = 240, StrandVertices = 2 * 29;
+    const int Strands = 240, BurstStrands = 110, StrandVertices = 2 * 29;
     readonly List<double> _frameCosts = [];
 
     public void CreateResources(Gpu gpu)
@@ -143,7 +144,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         context.DrawInstanced(6, (uint)bake.Tiles, 0, 0);
 
         int strands = (int)MathF.Ceiling(Strands * constants.Wild) * constants.HoleCount;
-        if (strands > 0)
+        if (constants.Loose != 0)
         {
             _loose ??= new(module.Gpu, Format.R11G11B10_Float, scene.RenderWidth, scene.RenderHeight, BindFlags.RenderTarget);
             context.OMSetRenderTargets(_loose.Target!);
@@ -154,7 +155,12 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             context.IASetPrimitiveTopology(PrimitiveTopology.TriangleStrip);
             context.VSSetShader(module.Strand);
             context.PSSetShader(module.StrandLight);
-            context.DrawInstanced(StrandVertices, (uint)strands, 0, 0);
+            if (strands > 0) context.DrawInstanced(StrandVertices, (uint)strands, 0, 0);
+            if (constants.BurstCount > 0)
+            {
+                context.VSSetShader(module.Burst);
+                context.DrawInstanced(StrandVertices, (uint)(BurstStrands * constants.BurstCount), 0, 0);
+            }
             context.OMSetBlendState(null);
             context.RSSetState(null);
         }
@@ -326,12 +332,17 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         }
         // A wave starts at the edge of the shadow, fast, and slows down while it widens and fades.
         float shadow = 2.6f * frame.Holes[0].DiskRadius / HoleShape.OuterRadius / scene.Height;
-        foreach (var shock in scene.Shocks)
+        for (int i = scene.Shocks.Count - 1; i >= 0; i--) // The youngest first: the old ones have no wave any more, only strands.
         {
-            float t = shock.Age / Shock.Life, left = 1 - t;
-            constants.Fronts[constants.ShockCount] = new(shock.Center / scene.Height, shadow * (0.95f + 2.9f * (1 - MathF.Pow(left, 2.6f))), shadow * (0.22f + 0.5f * t));
-            constants.Powers[constants.ShockCount++] = new(shock.Strength * MathF.Pow(left, 1.7f) * MathF.Min(1, shock.Age / 0.05f), shock.Strength * MathF.Min(1, shock.Age / 0.05f) * MathF.Exp(-shock.Age / 0.16f), shadow, shock.Center.X * 0.37f % 1);
+            var shock = scene.Shocks[i];
+            int n = constants.BurstCount++;
+            float t = MathF.Min(1, shock.Age / Shock.WaveLife), left = 1 - t, rise = MathF.Min(1, shock.Age / 0.05f);
+            constants.Fronts[n] = new(shock.Center / scene.Height, shadow * (0.95f + 4 * (1 - MathF.Pow(left, 2.6f))), shadow * (0.22f + 0.5f * t));
+            constants.Powers[n] = new(shock.Strength * MathF.Pow(left, 1.7f) * rise, shock.Strength * rise * MathF.Exp(-shock.Age / 0.2f), shadow, shock.Number * 0.618034f % 1);
+            constants.Bursts[n] = new(shock.Age, shock.Number, shock.Strength, 0);
+            if (t < 1) constants.ShockCount = n + 1;
         }
+        constants.Loose = constants.Wild > 0 || constants.BurstCount > 0 ? 1 : 0;
         return constants;
     }
 

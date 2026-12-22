@@ -199,6 +199,7 @@ public sealed class Scene
     Vector2 _cursorStart, _cursorNow;
     bool _cursorInside;
     readonly List<Shock> _shocks = [];
+    int _swallowed;
 
     internal Scene(App app, WallpaperWindow window)
     {
@@ -259,7 +260,7 @@ public sealed class Scene
     public void Swallow(Vector2 center, float strength)
     {
         if (_shocks.Count >= Shock.Max || _shocks.Exists(s => s.Age < 0.4f && Vector2.Distance(s.Center, center) < 4)) return;
-        _shocks.Add(new(center, strength));
+        _shocks.Add(new(center, strength, ++_swallowed));
     }
 
     // Used by the frame loop and router only.
@@ -285,12 +286,15 @@ public sealed class Scene
 }
 
 /// <summary>See <see cref="Scene.Swallow"/>. Age is in simulated seconds.</summary>
-public sealed class Shock(Vector2 center, float strength)
+public sealed class Shock(Vector2 center, float strength, int number)
 {
-    public const int Max = 6;
-    public const float Life = 1.5f;
+    public const int Max = 10;
+    /// <summary>Seconds until the wave is gone, and until the last strand it tore off is.</summary>
+    public const float WaveLife = 1.7f, Life = 3.5f;
     public Vector2 Center => center;
     public float Strength => strength;
+    /// <summary>Counts up, so that no two look alike.</summary>
+    public int Number => number;
     public float Age { get; internal set; }
 }
 

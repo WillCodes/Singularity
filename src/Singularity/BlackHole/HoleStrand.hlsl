@@ -13,6 +13,16 @@ float4 Random(uint a, uint b, uint c)
     return v / 4294967296.0;
 }
 
+// A place in the plane of a disk, or above it, as it is seen: in picture heights from the centre of its hole.
+float2 Seen(float2 q, float lift, float size)
+{
+    float3 n = float3(-Tilt.y * Tilt.z, Tilt.x * Tilt.z, Tilt.w), U = float3(Tilt.x, Tilt.y, 0), V = cross(n, U);
+    float3 at = U * q.x + V * q.y + n * lift;
+    float b0 = length(at.xy), depth = max(0, -at.z);
+    at.xy *= (b0 + sqrt(b0 * b0 + 8 * depth)) / (2 * max(b0, 1e-3));
+    return at.xy * float2(1, -1) * size * Unit;
+}
+
 // Where a strand is s seconds after it left, in picture heights from the centre of its hole. gas: place in the plane of the disk.
 float2 Path(float s, float4 b, float4 c, float size, out float3 gas)
 {
@@ -22,11 +32,7 @@ float2 Path(float s, float4 b, float4 c, float size, out float3 gas)
     float lift = (c.x * 2 - 1) * lerp(0.05, 0.3, c.z) * (0.35 + Wild) * s * s + 0.07 * s * sin(1.1 * s + Tau * c.w);
     float2 q = r * float2(cos(turn), sin(turn));
     gas = float3(q, r);
-    float3 n = float3(-Tilt.y * Tilt.z, Tilt.x * Tilt.z, Tilt.w), U = float3(Tilt.x, Tilt.y, 0), V = cross(n, U);
-    float3 at = U * q.x + V * q.y + n * lift;
-    float b0 = length(at.xy), depth = max(0, -at.z);
-    at.xy *= (b0 + sqrt(b0 * b0 + 8 * depth)) / (2 * max(b0, 1e-3));
-    return at.xy * float2(1, -1) * size * Unit;
+    return Seen(q, lift, size);
 }
 
 void VSStrand(uint id : SV_VertexID, uint number : SV_InstanceID, out float4 position : SV_Position, out float4 along : TEXCOORD0, out nointerpolation float2 seed : SEED)
@@ -54,6 +60,38 @@ void VSStrand(uint id : SV_VertexID, uint number : SV_InstanceID, out float4 pos
     float fade = smoothstep(0, 1.6, s) * smoothstep(0.02, 0.3, age) * pow(1 - age, 1.3) * hole.z * saturate(240 * Wild - strand); // 240: Strands in HoleLayer.cs.
     along = float4(u, side, fade * lerp(0.5, 1.9, c.w * c.w) * pow(7 / gas.z, 0.6) * (1 - 0.4 * gas.x / gas.z), span * (0.5 + a.z));
     seed = b.xz;
+}
+
+// Torn off by a shock wave: they leave the disk as the front reaches them, shoot out in all directions and slow down.
+float2 Thrown(float s, float4 b, float4 c, float strength, out float3 gas)
+{
+    float r0 = lerp(3.4, 11, b.x), flown = lerp(5, 30, c.y * c.y) * strength * (1 - exp(-1.7 * s)) + 1.5 * s, r = r0 + flown;
+    float turn = Tau * b.y + lerp(0.15, 1, c.z) * (1 - exp(-1.3 * s)), slope = b.z * 2 - 1;
+    float2 q = r * float2(cos(turn), sin(turn));
+    gas = float3(q, r);
+    return Seen(q, 1.3 * slope * flown + 0.25 * s * sin(5 * s + Tau * c.w), 1);
+}
+
+void VSBurst(uint id : SV_VertexID, uint number : SV_InstanceID, out float4 position : SV_Position, out float4 along : TEXCOORD0, out nointerpolation float2 seed : SEED)
+{
+    uint shock = number / 110, strand = number % 110; // 110: BurstStrands in HoleLayer.cs.
+    float4 burst = Burst[shock], a = Random(strand, uint(burst.y), 7), b = Random(strand, uint(burst.y), 8), c = Random(strand, uint(burst.y), 9);
+    float3 gas, unused;
+    // The time at which the front, as HoleLayer.cs moves it, is where the strand starts.
+    float start = saturate((length(Thrown(0, b, c, burst.z, unused)) / Impact[shock].z - 0.95) / 4), now = burst.x - 1.7 * (1 - pow(1 - start, 1 / 2.6));
+    float life = lerp(0.9, 2.4, c.x), age = saturate(now / life), span = lerp(0.12, 0.5, a.x) * (1 + 0.6 * now);
+    now = max(0, now);
+
+    float u = float(id / 2) / Joints, side = id % 2 ? 1 : -1, s = max(0, now - (1 - u) * span);
+    float2 at = Thrown(s, b, c, burst.z, gas), ahead = Thrown(s + 0.01, b, c, burst.z, unused) - at;
+    float2 across = normalize(float2(-ahead.y, ahead.x) + 1e-7);
+    float reach = distance(Thrown(now, b, c, burst.z, unused), Thrown(max(0, now - span), b, c, burst.z, unused));
+    float width = min(lerp(0.05, 0.5, a.z * a.z * a.z) * Unit, 0.06 * reach) * (0.35 + 0.65 * sin(3.1416 * saturate(0.1 + 0.8 * u)));
+    float2 p = Front[shock].xy + at + across * side * max(width, 0.0011);
+    position = float4(p.x / Aspect * 2 - 1, 1 - p.y * 2, 0, 1);
+    float fade = smoothstep(0, 0.1, now) * pow(1 - age, 1.5) * smoothstep(0, 0.08, s + 0.02) * burst.z;
+    along = float4(u, side, fade * lerp(0.9, 3.2, c.w * c.w) * pow(7 / gas.z, 0.35), 4 * span + 1 + a.z);
+    seed = b.zw;
 }
 
 float4 PSStrand(float4 position : SV_Position, float4 along : TEXCOORD0, nointerpolation float2 seed : SEED) : SV_Target

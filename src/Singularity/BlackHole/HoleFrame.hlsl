@@ -26,8 +26,11 @@ cbuffer Frame : register(b0)
     float Unit;          // rs in picture heights, like all lengths below.
     float4 Tilt;         // As in HoleBake.hlsl.
     float4 Holes[12];    // Centre x, y; size (1, or less if it is being swallowed by another); Id.
-    float4 Front[6];     // Shock waves: centre x, y; radius; width.
-    float4 Impact[6];    // Their strength; the flash of the impact; radius of the shadow; a random number.
+    float4 Front[10];    // Shock waves: centre x, y; radius; width.
+    float4 Impact[10];   // Their strength; the flash of the impact; radius of the shadow; a random number.
+    float4 Burst[10];    // What they tore off: seconds since the impact; number; strength.
+    int BurstCount;      // At least ShockCount: strands outlive their wave.
+    int AnyLoose;        // Whether Loose holds anything.
 };
 
 Texture2DArray<float2> Position : register(t0);
@@ -157,7 +160,7 @@ float3 PSFirst(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float2 q = (uv - Region.xy) / Region.zw, d = abs(float2(ddx(q.x), ddy(q.y))) / 4;
     float3 sum = (Source.Sample(Bordered, q + d) + Source.Sample(Bordered, q - d) + Source.Sample(Bordered, q + d * float2(1, -1)) + Source.Sample(Bordered, q - d * float2(1, -1))).rgb / 4;
-    [branch] if (Wild > 0) sum += Loose.SampleLevel(Bordered, uv, 0);
+    [branch] if (AnyLoose) sum += Loose.SampleLevel(Bordered, uv, 0);
     return min(20, sum);
 }
 
@@ -199,6 +202,7 @@ float2 Fray(float2 p)
 float2 Shocks(float2 p, inout float2 uv)
 {
     float2 light = 0;
+    float rest = 1; // The youngest comes first. Behind its front the older ones have no say any more; added up, they would shred the picture.
     for (int i = 0; i < ShockCount; i++)
     {
         float2 d = p - Front[i].xy;
@@ -212,12 +216,19 @@ float2 Shocks(float2 p, inout float2 uv)
         light.y += Impact[i].y * exp(-edge * edge);
         // The blow: what the front reaches is thrown outwards, by a different amount in every direction, so that smooth strands
         // buckle; then it swings back and settles. The shadow and its ring do not move.
-        float size = Impact[i].z, reach = 0.45 * size + Front[i].w, y = (Front[i].z - r) / reach;
+        float size = Impact[i].z, reach = 1.1 * size + Front[i].w, y = (Front[i].z - r) / reach;
         float around = 6.2831853 * angle, far = r / size; // Whole numbers of waves around the circle, twisted, so that no two strands bend alike.
         float kink = 0.5 * sin(3 * around + 1.9 * far) + 0.34 * sin(7 * around - 3.1 * far + 1) + 0.2 * sin(13 * around + 5.3 * far + 2);
         float push = y > 0 ? sin(2.1 * y) * exp(-0.75 * y) : 0;
-        push *= 0.62 * reach * pow(saturate(Impact[i].x), 0.55) * (1 + 0.75 * kink) * smoothstep(1.02, 1.7, far);
-        uv -= d / max(r, 1e-5) * push * float2(1 / Aspect, 1);
+        push *= 1.5 * reach * pow(saturate(Impact[i].x), 0.45) * (1 + 0.85 * kink);
+        // Never past the shadow, and nowhere so steep that the picture would fold over itself.
+        float room = max(0, r - 1.02 * size);
+        push = push > 0 ? push * room / (push + room + 1e-5) : 0.6 * push * smoothstep(1.02, 2, far);
+        // Sideways as well, which is what bends the strands that already point away from the hole.
+        float side = 0.6 * sin(5 * around - 2.7 * far + 4) + 0.4 * sin(11 * around + 4.1 * far);
+        float2 away = d / max(r, 1e-5);
+        uv -= (away + 0.48 * side * float2(-away.y, away.x)) * push * rest * float2(1 / Aspect, 1);
+        rest *= 1 - smoothstep(0, 0.5, y) * saturate(5 * Impact[i].x);
     }
     return light;
 }
@@ -228,13 +239,13 @@ float3 Composite(float2 pixel, float2 uv, bool stirred)
     // The haze reaches far into empty space, where moving the mouse should change nothing.
     if (stirred) wake *= lerp(1, smoothstep(0.03, 0.25, dot(Glow.SampleLevel(Linear, uv, 0), float3(0.2126, 0.7152, 0.0722)) * GlowPower), Haze);
     uv += wake.xy * float2(1 / Aspect, 1);
-    float2 shock = 0;
+    float2 shock = 0, still = uv; // Loose strands fly with the wave and are not bent by it, nor is the glow, most of which is theirs then.
     [branch] if (ShockCount > 0) shock = Shocks(uv * float2(Aspect, 1), uv);
     float2 frayed = uv;
     [branch] if (Wild > 0) frayed += Fray(uv * float2(Aspect, 1)) * float2(1 / Aspect, 1);
     float4 disk = Source.SampleLevel(Bordered, (frayed - Region.xy) / Region.zw, 0);
-    [branch] if (Wild > 0) disk.rgb += Loose.SampleLevel(Bordered, uv, 0);
-    float3 glow = Glow.SampleLevel(Linear, uv, 0) * GlowPower * lerp(Light, 1, 0.4);
+    [branch] if (AnyLoose) disk.rgb += Loose.SampleLevel(Bordered, still, 0);
+    float3 glow = Glow.SampleLevel(Linear, still, 0) * GlowPower * lerp(Light, 1, 0.4);
     // Haze is light scattered many times: it loses the deep shades of the gas, and is white where it is strongest.
     float strength = dot(glow, float3(0.2126, 0.7152, 0.0722));
     float3 tone = lerp(Light, 1, 0.06 + 0.84 * strength / (strength + 0.45));

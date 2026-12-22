@@ -31,6 +31,8 @@ sealed class HoleModule(App app) : IHoleModule
     public ID3D11BlendState Add { get; private set; } = null!;
     /// <summary>Strands that fly off.</summary>
     public ID3D11VertexShader Strand { get; private set; } = null!;
+    /// <summary>The same, torn off by a shock wave.</summary>
+    public ID3D11VertexShader Burst { get; private set; } = null!;
     public ID3D11PixelShader StrandLight { get; private set; } = null!;
     public ID3D11RasterizerState BothSides { get; private set; } = null!;
     public Surface Gas { get; private set; } = null!;
@@ -53,7 +55,7 @@ sealed class HoleModule(App app) : IHoleModule
         Tile = Own(gpu.VertexShader("HoleFrame.hlsl", "VSTile"));
         (Disk, DiskWake, Composite, CompositeWake) = (Frame("PSDisk"), Frame("PSDiskWake"), Frame("PSComposite"), Frame("PSCompositeWake"));
         (First, Down, Up, Wake) = (Frame("PSFirst"), Frame("PSDown"), Frame("PSUp"), Frame("PSWake"));
-        (Strand, StrandLight) = (Own(gpu.VertexShader("HoleStrand.hlsl", "VSStrand")), Own(gpu.PixelShader("HoleStrand.hlsl", "PSStrand")));
+        (Strand, Burst, StrandLight) = (Own(gpu.VertexShader("HoleStrand.hlsl", "VSStrand")), Own(gpu.VertexShader("HoleStrand.hlsl", "VSBurst")), Own(gpu.PixelShader("HoleStrand.hlsl", "PSStrand")));
         BothSides = Own(gpu.Device.CreateRasterizerState(new RasterizerDescription(CullMode.None, FillMode.Solid)));
         Constants = Own(gpu.ConstantBuffer<FrameConstants>());
         Add = Own(gpu.Device.CreateBlendState(new BlendDescription(Blend.BlendFactor, Blend.One)));
