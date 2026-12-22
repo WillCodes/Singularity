@@ -266,7 +266,7 @@ public sealed class Scene
     // Used by the frame loop and router only.
     internal void AdvanceShocks(float dt)
     {
-        foreach (var shock in _shocks) shock.Age += dt;
+        foreach (var shock in _shocks) shock.Age += dt * (shock.Age < 0 ? Shock.BreathSpeed : Shock.Speed);
         _shocks.RemoveAll(s => s.Age >= Shock.Life);
     }
     internal double Time { get; set; }
@@ -285,10 +285,12 @@ public sealed class Scene
     }
 }
 
-/// <summary>See <see cref="Scene.Swallow"/>. Age is in simulated seconds.</summary>
+/// <summary>See <see cref="Scene.Swallow"/>. Age is in simulated seconds times Speed.</summary>
 public sealed class Shock(Vector2 center, float strength, int number)
 {
     public const int Max = 10;
+    /// <summary>How fast Age runs, before and after the blast. All times below are in seconds of Age.</summary>
+    public const float BreathSpeed = 1.35f, Speed = 1.8f;
     /// <summary>Seconds in which the hole draws the gas in before the blast; Age is negative then.</summary>
     public const float Breath = 0.5f;
     /// <summary>Seconds until the wave has left any display, and until the last strand it tore off is gone.</summary>
