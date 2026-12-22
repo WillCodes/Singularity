@@ -253,14 +253,18 @@ public sealed class Scene
     public void RequestRedraw() { Interlocked.Exchange(ref _redraw, 1); App.Signal(); }
 
     /// <summary>
-    /// For the object layer: a hole at this place has consumed an object. What follows within a moment shares the wave, so that
-    /// a pile of objects makes the picture pulse gently and never flicker.
+    /// For the object layer: a hole at this place starts to swallow an object, which has to be gone when Age reaches 0, because the
+    /// blast comes then. Objects that follow while the hole still breathes in share the wave. Null right after a blast: the object
+    /// has to wait a moment, so that a pile of them makes the picture pulse and never flicker.
     /// </summary>
     /// <param name="strength">Around 1.</param>
-    public void Swallow(Vector2 center, float strength)
+    public Shock? Swallow(Vector2 center, float strength)
     {
-        if (_shocks.Count >= Shock.Max || _shocks.Exists(s => s.Age < 0.4f && Vector2.Distance(s.Center, center) < 4)) return;
+        var last = _shocks.FindLast(s => s.Age < 0.4f && Vector2.Distance(s.Center, center) < 4);
+        if (last is not null) return last.Age < 0 ? last : null;
+        if (_shocks.Count >= Shock.Max) return null;
         _shocks.Add(new(center, strength, ++_swallowed));
+        return _shocks[^1];
     }
 
     // Used by the frame loop and router only.

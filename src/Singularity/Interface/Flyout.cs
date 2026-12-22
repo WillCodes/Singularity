@@ -134,9 +134,9 @@ sealed class Flyout : Form
     /// <summary>Spaced by the logarithm of the rate, so that halving it is the same distance everywhere. Evenly spaced stops would squeeze the highest rates into the last few pixels.</summary>
     float FpsPosition(int divisor) => FrameRate.Divisor(1, _app.MaxRefreshHz) is > 1 and var slowest ? 1 - MathF.Log(divisor) / MathF.Log(slowest) : 0;
 
-    static readonly int[] Lifespans = [10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 75, 90, 105, 120, 150, 180, 210, 240, 300, 360, 420, 480, 540, 600, 720, 840, 900, 1080, 1200, 1500, 1800];
+    static readonly int[] Lifespans = [10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 75, 90, 105, 120, 150, 180, 210, 240, 300, 360, 420, 480, 540, 600, 720, 840, 900, 1080, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3600];
     static readonly float[] LifespanStops = [.. Lifespans.Select(s => LifespanPosition(s))];
-    static float LifespanPosition(float seconds) => MathF.Log(seconds / 10) / MathF.Log(180);
+    static float LifespanPosition(float seconds) => MathF.Log(seconds / 10) / MathF.Log(360);
     static string Duration(float seconds)
     {
         int s = (int)MathF.Round(seconds);

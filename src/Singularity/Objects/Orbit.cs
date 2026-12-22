@@ -52,5 +52,8 @@ readonly record struct Orbit(Vector2 Center, float Left, float Top, float Right,
         return t * (2 - t);
     }
 
+    /// <summary>The inverse of <see cref="SizeAt"/>.</summary>
+    public static float WhenSize(float size) => ShrinkBelow * (1 - MathF.Sqrt(1 - Math.Clamp(size, 0, 1)));
+
     static Vector2 Direction(float angle) => new(MathF.Cos(angle), MathF.Sin(angle));
 }

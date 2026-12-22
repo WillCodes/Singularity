@@ -281,7 +281,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
 
     Item? TopmostAt(Vector2 p)
     {
-        for (int i = _items.Count - 1; i >= 0; i--) if (!_items[i].Dying && _items[i].Contains(p, 5 * scene.DpiScale)) return _items[i];
+        for (int i = _items.Count - 1; i >= 0; i--) if (!_items[i].Dying && _items[i].End is null && _items[i].Contains(p, 5 * scene.DpiScale)) return _items[i];
         return null;
     }
 
@@ -354,7 +354,8 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
 
         foreach (var item in _items)
         {
-            float target = item.Dying && item.S <= 0 ? 0 : Orbit.SizeAt(item.S), gap = target - item.Shown;
+            if (item.End is not null) continue; // See Fall.
+            float target = Orbit.SizeAt(item.S), gap = target - item.Shown;
             item.Shown += gap * Ease(12, item.Held ? frame.RealDt : dt);
             if (item.Held && MathF.Abs(gap) > 0.01f) settled = false;
             item.Zoom = MathF.Min(item.Zoom, MathF.Max(item.ZoomTarget, 1 / item.Shown)); // A drawing dragged outward right away must not balloon.
@@ -378,14 +379,13 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
             {
                 var orbit = OrbitOf(item);
                 item.Angle = MathF.IEEERemainder(item.Angle - orbit.AngularSpeed(item.S, item.Angle, lifespan) * dt, MathF.Tau); // Anticlockwise on screen, like the gas of the disk.
-                item.S = Math.Max(0, item.S - dt / lifespan);
-                if (item.S == 0 && !item.Dying)
+                if (item.End is null)
                 {
-                    item.Dying = true;
-                    var center = _holes[0].Center;
-                    foreach (var hole in _holes) if (hole.Id == item.HoleId) center = hole.Center;
-                    scene.Swallow(center, Math.Clamp(0.75f + 2 * item.FullRadius(dpi) / MathF.Min(width, height), 0.75f, 1.25f));
+                    float end = EndOf(item, lifespan);
+                    item.S = Math.Max(0, item.S - dt * (1 - end) / lifespan); // From the edge of the screen to there in one lifespan.
+                    if (!item.Dying && item.S <= end) Swallow(item);
                 }
+                if (item.End is not null) Fall(item, dt);
                 var path = orbit.At(item.S, item.Angle);
                 (item.PathVelocity, item.Path) = ((path - item.Path) / dt, path);
 
@@ -398,6 +398,33 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
             item.Prepare(dpi, settings.ObjectRotation);
         }
         _collisions.Resolve(_items, width, height, dpi, dt);
+    }
+
+    /// <summary>
+    /// The progress at which the hole takes an object. At 0 it would be too late: an object shrinks to nothing long before, and
+    /// the blast would come out of nowhere. So it falls in from here, while it can still be seen.
+    /// </summary>
+    static float EndOf(Item item, float lifespan)
+    {
+        float full = MathF.Max(item.Size.X, item.Size.Y) * item.ZoomTarget;
+        return MathF.Max(Orbit.WhenSize(MathF.Min(30 / full, 0.4f)), Shock.Breath / Shock.BreathSpeed / lifespan);
+    }
+
+    void Swallow(Item item)
+    {
+        var center = _holes[0].Center;
+        foreach (var hole in _holes) if (hole.Id == item.HoleId) center = hole.Center;
+        item.End = scene.Swallow(center, Math.Clamp(0.75f + 2 * item.FullRadius(scene.DpiScale) / MathF.Min(scene.Width, scene.Height), 0.75f, 1.25f));
+        if (item.End is not null) item.Fall = (item.End.Age, item.S, item.Shown);
+    }
+
+    /// <summary>Slowly at first, then all at once, in step with the wave.</summary>
+    static void Fall(Item item, float dt)
+    {
+        float t = Math.Clamp(1 - item.End!.Age / item.Fall.Age, 0, 1), left = 1 - t * t * t;
+        (item.S, item.Shown) = (item.Fall.S * left, item.Fall.Shown * left);
+        (item.Offset, item.Velocity) = (item.Offset * MathF.Exp(-14 * dt), default);
+        if (t == 1) (item.Dying, item.Opacity) = (true, 0);
     }
 
     // ----- Picture

@@ -64,7 +64,7 @@ public sealed record Settings
     public Settings Normalised() => this with
     {
         Fps = Math.Clamp(Fps, FrameRate.Min, 1000),
-        LifespanSeconds = Math.Clamp(LifespanSeconds, 10, 1800),
+        LifespanSeconds = Math.Clamp(LifespanSeconds, 10, 3600),
         MouseEffect = Math.Clamp(MouseEffect, 0, 1),
         DiskSpeed = Math.Clamp(DiskSpeed, 1, 8),
         Haze = Math.Clamp(Haze, 0, 1),

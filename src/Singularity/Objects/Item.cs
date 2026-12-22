@@ -24,6 +24,11 @@ sealed class Item
     // Size: Shown follows the progress, Zoom is a second factor for drawings, which first appear at the size they were drawn.
     public float Shown = 1, Zoom = 1, ZoomTarget = 1;
 
+    /// <summary>The wave that ends this object: it falls into the hole while the gas is drawn in, and is gone when the blast comes.</summary>
+    public Shock? End;
+    /// <summary>When that began: Age of the wave, progress and size.</summary>
+    public (float Age, double S, float Shown) Fall;
+
     public bool Held;
     /// <summary>Consumed, cleared or displaced: fading out, no longer solid. Volatile because a queued thumbnail is skipped then.</summary>
     public volatile bool Dying;
@@ -44,7 +49,7 @@ sealed class Item
     {
         Half = Size * (dpi * Shown * Zoom / 2);
         AxisX = new(MathF.Cos(Rotation), MathF.Sin(Rotation));
-        Solid = !Dying && Shown > 0.3f && MathF.Max(Half.X, Half.Y) > 5 * dpi;
+        Solid = !Dying && End is null && Shown > 0.3f && MathF.Max(Half.X, Half.Y) > 5 * dpi;
         // Thin strokes get some thickness, or they would weigh nothing and be passed through.
         var h = Solid ? Vector2.Max(Half, new(3 * dpi)) : Half;
         if (Solid) Half = h;
