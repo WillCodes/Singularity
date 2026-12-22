@@ -338,11 +338,13 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             var shock = scene.Shocks[i];
             int n = constants.BurstCount++;
             float age = MathF.Max(0, shock.Age), rise = MathF.Min(1, age / 0.05f), breath = MathF.Min(0, shock.Age) / Shock.Breath + 1;
-            float radius = age < Shock.WaveLife ? (0.95f + 3 * age) / (1 - age / 1.9f) : 0;
+            float ring = 1.45f * age; // Faster than all the rest, which stays long enough to be seen.
+            bool gone = ring >= 1.85f; // Beyond the edges of any display.
+            float radius = gone ? 0 : (0.95f + 3 * ring) / (1 - ring / 1.9f);
             constants.Fronts[n] = new(shock.Center / scene.Height, shadow * radius, shadow * (0.13f + 0.1f * radius));
             // The light gathers at the edge of the shadow, and then it bursts.
             float flash = shock.Age < 0 ? 0.3f * breath * breath : MathF.Max(0.3f, rise) * MathF.Exp(-age / 0.2f);
-            constants.Powers[n] = new(shock.Strength * rise * (0.3f + 0.7f * MathF.Exp(-age / 0.7f)), shock.Strength * flash, shadow, shock.Number * 0.618034f % 1);
+            constants.Powers[n] = new(gone ? 0 : shock.Strength * rise * (0.3f + 0.7f * MathF.Exp(-age / 0.7f)), shock.Strength * flash, shadow, shock.Number * 0.618034f % 1);
             constants.Bursts[n] = new(shock.Age, shock.Number, shock.Strength, MathF.Pow(shock.Strength, 0.45f) * MathF.Pow(MathF.Max(0, 1 - age / 1.8f), 0.8f));
             if (age < Shock.WaveLife) constants.ShockCount = n + 1;
         }

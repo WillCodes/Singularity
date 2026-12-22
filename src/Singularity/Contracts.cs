@@ -297,7 +297,7 @@ public sealed class Shock(Vector2 center, float strength, int number)
     public const float BreathSpeed = 1.35f, Speed = 2.5f;
     /// <summary>Seconds in which the hole draws the gas in before the blast; Age is negative then.</summary>
     public const float Breath = 0.5f;
-    /// <summary>Seconds until the wave has left any display, and until the last strand it tore off is gone.</summary>
+    /// <summary>Seconds until the gas has settled, long after the ring has left the display, and until the last strand it tore off is gone.</summary>
     public const float WaveLife = 1.85f, Life = 3.5f;
     public Vector2 Center => center;
     public float Strength => strength;

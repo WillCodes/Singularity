@@ -199,7 +199,7 @@ float2 Fray(float2 p)
 }
 
 // Seconds after the impact at which a front reaches a distance, in radii of the shadow. The inverse of the radius in HoleLayer.cs.
-float Arrival(float far) { return max(0, far - 0.95) / (3 + far / 1.9); }
+float Arrival(float far) { return max(0, far - 0.95) / (3 + far / 1.9) / 1.45; }
 
 // Shock waves at a point: moves it, and returns the light of the front and of the impact, and how much the gas is dimmed.
 // still: the same point without the blow, which loose strands do not feel.
