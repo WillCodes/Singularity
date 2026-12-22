@@ -36,8 +36,8 @@ static class Icons
         Wave(1, 19, 12), Wave(3.5f, 16.5f, 15.2f), Wave(6.5f, 13.5f, 18.2f),
     ];
 
-    /// <summary>Bent light in separate, broken lines.</summary>
-    public static readonly Vector2[][] Strands = [Bow(9, 0.5f, 0.78f), Bow(9, 0.88f, 1), Bow(6, 0.5f, 0.6f), Bow(6, 0.72f, 1), Bow(3, 0.5f, 0.86f)];
+    /// <summary>Bent light in broken lines.</summary>
+    public static readonly Vector2[][] Chaos = [Bow(9, 0.5f, 0.78f), Bow(9, 0.88f, 1), Bow(6, 0.5f, 0.6f), Bow(6, 0.72f, 1), Bow(3, 0.5f, 0.86f)];
 
     /// <summary>Part of an arch around the lower middle, in turns; 0.5 to 1 goes from left to right.</summary>
     static Vector2[] Bow(float radius, float from, float to) => [.. Enumerable.Range(0, 25).Select(i => MathF.Tau * float.Lerp(from, to, i / 24f))

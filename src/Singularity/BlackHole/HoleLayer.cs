@@ -7,16 +7,16 @@ using Vortice.Mathematics;
 namespace Singularity.BlackHole;
 
 /// <summary>Matches the cbuffer in HoleFrame.hlsl.</summary>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 144)] // Whole rows of 16 bytes.
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 176)] // Whole rows of 16 bytes.
 struct FrameConstants
 {
-    public Vector4 Region, Phase0, Phase1;
+    public Vector4 Region, Phase0, Phase1, Torn0, Torn1;
     public Vector3 Light; public float Power;
     public int PixelsX, PixelsY, PixelsWidth, PixelsHeight;
     public Vector4 Stroke;
     public Vector2 Stir; public float Decay, Blend;
     public float WakeSize, Aspect, Haze, GlowPower;
-    public float Strands, StrandTime;
+    public float Chaos;
 }
 
 /// <summary>The background of one display.</summary>
@@ -40,10 +40,10 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     int _bakeSteps;
     int _workPerFrame;
     float _wakeAge;
-    /// <summary>Time of the gas as a fraction of StrandPeriod, after which every strand is back where it was.</summary>
-    double _strandTime = HoleDebug.TimeOffset / StrandPeriod % 1;
-    const double StrandPeriod = 4096; // As in HoleFrame.hlsl.
-    readonly GasCopy[] _gas = [new(0), new(1000.5)];
+    readonly GasCopy[] _gas = [new(0, PatternLife, PatternAge), new(1000.5, PatternLife, PatternAge)];
+    /// <summary>The turbulent gas is replaced sooner, before the orbits comb its threads into parallel lines.</summary>
+    readonly GasCopy[] _torn = [new(0.25, TornLife, TornAge), new(1000.75, TornLife, TornAge)];
+    const double TornLife = 11, TornAge = 1;
     readonly List<double> _frameCosts = [];
 
     public void CreateResources(Gpu gpu)
@@ -85,7 +85,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         var context = module.Gpu.Context;
         var target = module.Gpu.Target;
         foreach (var copy in _gas) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
-        _strandTime = (_strandTime + frame.Dt * frame.Settings.DiskSpeed / StrandPeriod) % 1;
+        foreach (var copy in _torn) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
         var bake = Prepare(frame);
         _frameTimer?.Begin();
 
@@ -116,6 +116,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         context.PSSetShaderResource(2, module.Gas.Source);
         context.PSUnsetShaderResource(3);
         context.PSSetShaderResource(4, bake.Index.Source);
+        context.PSSetShaderResource(8, module.Torn.Source);
         context.OMSetRenderTargets(_disk.Target!);
         context.ClearRenderTargetView(_disk.Target!, default);
         context.RSSetViewport(0, 0, _disk.Width, _disk.Height);
@@ -239,22 +240,24 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     /// </summary>
     sealed class GasCopy
     {
+        readonly double _life, _age;
         double _cycle, _sheared;
 
-        public GasCopy(double cycle)
+        public GasCopy(double cycle, double life, double age)
         {
-            _cycle = cycle + HoleDebug.TimeOffset / PatternLife;
-            _sheared = _cycle % 1 * PatternLife + PatternAge;
+            (_life, _age) = (life, age);
+            _cycle = cycle + HoleDebug.TimeOffset / life;
+            _sheared = _cycle % 1 * life + age;
         }
 
         public void Advance(double seconds, double speed)
         {
             // Fast gas lives longer, or the copies would replace each other so quickly that it shows; not in proportion, because
             // it winds up into ever finer rings meanwhile.
-            double before = Math.Floor(_cycle), life = PatternLife * Math.Sqrt(speed);
+            double before = Math.Floor(_cycle), life = _life * Math.Sqrt(speed);
             _sheared += seconds * speed;
             _cycle += seconds * speed / life;
-            if (Math.Floor(_cycle) != before) _sheared = _cycle % 1 * life + PatternAge; // It is invisible now.
+            if (Math.Floor(_cycle) != before) _sheared = _cycle % 1 * life + _age; // It is invisible now.
         }
 
         public Vector4 Constants
@@ -274,11 +277,11 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         return new()
         {
             Region = new((float)bake.Region.X / bake.Key.Width, (float)bake.Region.Y / bake.Key.Height, (float)bake.Region.Width / bake.Key.Width, (float)bake.Region.Height / bake.Key.Height),
-            Phase0 = _gas[0].Constants, Phase1 = _gas[1].Constants,
+            Phase0 = _gas[0].Constants, Phase1 = _gas[1].Constants, Torn0 = _torn[0].Constants, Torn1 = _torn[1].Constants,
             // A dark colour dims the light, but never so far that the hole is lost.
             Light = strongest > 0.001f ? color / strongest : Vector3.One, Power = 0.25f + 0.75f * MathF.Sqrt(strongest),
             PixelsX = bake.Region.X, PixelsY = bake.Region.Y, PixelsWidth = bake.Region.Width, PixelsHeight = bake.Region.Height,
-            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze, Strands = frame.Settings.Strands, StrandTime = (float)_strandTime,
+            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze, Chaos = frame.Settings.Chaos,
         };
     }
 

@@ -30,6 +30,7 @@ sealed class HoleModule(App app) : IHoleModule
     /// <summary>Adds the source times the blend factor.</summary>
     public ID3D11BlendState Add { get; private set; } = null!;
     public Surface Gas { get; private set; } = null!;
+    public Surface Torn { get; private set; } = null!;
 
     public IHoleLayer CreateLayer(Scene scene) => new HoleLayer(app, this, scene);
 
@@ -54,13 +55,18 @@ sealed class HoleModule(App app) : IHoleModule
             Own(gpu.Device.CreateSamplerState(new SamplerDescription(filter, mode, mode, mode, 0, anisotropy, ComparisonFunction.Never, new Color4(0, 0, 0, 0), 0, float.MaxValue)));
         Samplers = [Sampler(Filter.MinMagMipLinear, TextureAddressMode.Clamp), Sampler(Filter.Anisotropic, TextureAddressMode.Wrap, 6), Sampler(Filter.MinMagMipLinear, TextureAddressMode.Border)];
 
-        Gas = Own(new Surface(gpu, Format.R8G8_UNorm, 2048, 1024, BindFlags.RenderTarget, mips: true));
-        using var draw = gpu.PixelShader("HoleNoise.hlsl", "PSNoise");
-        gpu.Context.OMSetRenderTargets(Gas.Target!);
-        gpu.Context.RSSetViewport(0, 0, Gas.Width, Gas.Height);
-        gpu.DrawFullscreen(draw);
-        gpu.Context.ClearState();
-        gpu.Context.GenerateMips(Gas.Source);
+        Surface Noise(string entry)
+        {
+            var surface = Own(new Surface(gpu, Format.R8G8_UNorm, 2048, 1024, BindFlags.RenderTarget, mips: true));
+            using var draw = gpu.PixelShader("HoleNoise.hlsl", entry);
+            gpu.Context.OMSetRenderTargets(surface.Target!);
+            gpu.Context.RSSetViewport(0, 0, surface.Width, surface.Height);
+            gpu.DrawFullscreen(draw);
+            gpu.Context.ClearState();
+            gpu.Context.GenerateMips(surface.Source);
+            return surface;
+        }
+        (Gas, Torn) = (Noise("PSNoise"), Noise("PSTorn"));
     }
 
     public void ReleaseResources()
