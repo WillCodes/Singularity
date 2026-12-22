@@ -23,6 +23,10 @@ public sealed record Settings
     public Rgb LightColor { get; init; } = DefaultLightColor;
     /// <summary>0 = off, 1 = strong.</summary>
     public float MouseEffect { get; init; } = 0.35f;
+    /// <summary>How fast the gas turns: 1 (16 s per turn at the inner edge) to 8.</summary>
+    public float DiskSpeed { get; init; } = 1;
+    /// <summary>0 = crisp disk with a faint glow, 1 = wide bright haze.</summary>
+    public float Haze { get; init; }
     public bool PauseWhenHidden { get; init; } = true;
     /// <summary>Only the wish. The interface module applies it to Windows.</summary>
     public bool StartWithWindows { get; init; }
@@ -30,8 +34,15 @@ public sealed record Settings
     public IReadOnlyList<string> DisabledDisplays { get; init; } = [];
     /// <summary>Holes of a display that has no entry in <see cref="DisplayHoles"/>. Never changed by the program; useful with --set.</summary>
     public IReadOnlyList<Hole> Holes { get; init; } = DefaultHoles;
-    /// <summary>One or two holes per display id. Change them through <see cref="HoleList"/>.</summary>
+    /// <summary>1 to HoleList.Max holes per display id. Change them through <see cref="HoleList"/>.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<Hole>> DisplayHoles { get; init; } = new Dictionary<string, IReadOnlyList<Hole>>();
+
+    /// <summary>Where the user dragged the toolbar, per display id.</summary>
+    public IReadOnlyDictionary<string, Anchor> ToolbarPlaces { get; init; } = new Dictionary<string, Anchor>();
+    /// <summary>Where the user dragged the flyout; null until then, which puts it beside the tray icon.</summary>
+    public FlyoutPlace? FlyoutPlace { get; init; }
+    /// <summary>Size of the flyout chosen by the user, on top of the DPI scale. 0.7 to 2.</summary>
+    public float FlyoutScale { get; init; } = 1;
 
     public bool IsEnabled(string displayId) => !DisabledDisplays.Contains(displayId);
     public Settings WithDisplay(string displayId, bool enabled) => enabled == IsEnabled(displayId) ? this
@@ -41,12 +52,21 @@ public sealed record Settings
     public Settings WithHoles(string displayId, IReadOnlyList<Hole> holes) =>
         this with { DisplayHoles = new Dictionary<string, IReadOnlyList<Hole>>(DisplayHoles) { [displayId] = holes } };
 
+    public Anchor ToolbarPlaceFor(string displayId) => ToolbarPlaces.TryGetValue(displayId, out var place) ? place : Anchor.TopRight;
+    public Settings WithToolbarPlace(string displayId, Anchor place) =>
+        this with { ToolbarPlaces = new Dictionary<string, Anchor>(ToolbarPlaces) { [displayId] = place.Clamped() } };
+
     /// <summary>Forces values from a hand-edited file, --set or a slider into their valid ranges.</summary>
     public Settings Normalised() => this with
     {
         Fps = Math.Clamp(Fps, FrameRate.Min, 1000),
         LifespanSeconds = Math.Clamp(LifespanSeconds, 10, 1800),
         MouseEffect = Math.Clamp(MouseEffect, 0, 1),
+        DiskSpeed = Math.Clamp(DiskSpeed, 1, 8),
+        Haze = Math.Clamp(Haze, 0, 1),
+        FlyoutScale = Math.Clamp(FlyoutScale, 0.7f, 2),
+        FlyoutPlace = FlyoutPlace is { DisplayId: not null } f ? f with { At = f.At.Clamped() } : null,
+        ToolbarPlaces = ToolbarPlaces ?? new Dictionary<string, Anchor>(),
         DisabledDisplays = DisabledDisplays ?? [],
         Holes = Valid(Holes),
         // Unchanged values keep their reference, because that is how records compare them.
@@ -61,6 +81,15 @@ public sealed record Settings
         return repaired.Count > 0 ? repaired : DefaultHoles;
     }
 }
+
+/// <summary>A position within the room something has to move: 0 = at the left or top edge of the area, 1 = at the right or bottom edge. Survives any change of size.</summary>
+public readonly record struct Anchor(float X, float Y)
+{
+    public static readonly Anchor TopRight = new(1, 0);
+    public Anchor Clamped() => new(Math.Clamp(X, 0, 1), Math.Clamp(Y, 0, 1));
+}
+public sealed record FlyoutPlace(string DisplayId, Anchor At);
+
 /// <summary>An sRGB colour, 0 to 1 per channel. "#RRGGBB" in JSON and in --set.</summary>
 [JsonConverter(typeof(RgbConverter))]
 public readonly record struct Rgb(float R, float G, float B)

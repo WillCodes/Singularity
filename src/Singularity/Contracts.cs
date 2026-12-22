@@ -276,7 +276,7 @@ public sealed record FileDrop(IReadOnlyList<string> Paths, Vector2 Position);
 
 // ----- Holes ---------------------------------------------------------------------------------------------------------
 
-/// <summary>A stored hole. X and Y are 0..1 of the scene's width and height. Id stays with a hole when it moves or when the other one is removed.</summary>
+/// <summary>A stored hole. X and Y are 0..1 of the scene's width and height. Id stays with a hole when it moves or when another one is removed.</summary>
 public sealed record Hole(int Id, float X, float Y)
 {
     const float Margin = 0.04f;
@@ -284,16 +284,16 @@ public sealed record Hole(int Id, float X, float Y)
 }
 
 /// <summary>A hole in pixels.</summary>
-/// <param name="Scale">1 for a single hole, <see cref="HoleList.TwinScale"/> for each of two. Already included in DiskRadius.</param>
+/// <param name="Scale">1 for a single hole, less the more there are, see <see cref="HoleList.ScaleOf"/>. Already included in DiskRadius.</param>
 /// <param name="DiskRadius">Half the visible width of the disk, the same scale in x and y. All other proportions follow from it and belong to the hole module.</param>
 public readonly record struct HoleView(int Id, Vector2 Center, float Scale, float DiskRadius);
 
-/// <summary>The one or two holes of a scene, stored in Settings.DisplayHoles. Positions passed in are pixels. Render thread.</summary>
+/// <summary>The holes of a scene, stored in Settings.DisplayHoles. Positions passed in are pixels. Render thread.</summary>
 public sealed class HoleList(Scene scene)
 {
-    public const int Max = 2;
-    /// <summary>With two holes, each is drawn at this fraction of its single size, whatever their distance.</summary>
-    public const float TwinScale = 0.55f;
+    public const int Max = 12;
+    /// <summary>Each of several holes is drawn at this fraction of the single size, whatever their distance: 0.55 for two, then so that their total area stays the same.</summary>
+    public static float ScaleOf(int count) => count > 1 ? 0.55f * MathF.Sqrt(2f / count) : 1;
     /// <summary>A single hole may span this fraction of the width and of the height, whichever is reached first.</summary>
     const float Fill = 0.66f;
 
@@ -302,7 +302,7 @@ public sealed class HoleList(Scene scene)
     /// <summary>The size rule. Everything that needs the size of a hole gets it from here.</summary>
     public static IReadOnlyList<HoleView> Layout(IReadOnlyList<Hole> holes, int width, int height)
     {
-        float scale = holes.Count > 1 ? TwinScale : 1;
+        float scale = ScaleOf(holes.Count);
         float radius = Math.Min(Fill * width, Fill * height / BlackHole.HoleShape.HeightRatio) / 2 * scale;
         return [.. holes.Select(h => new HoleView(h.Id, new(h.X * width, h.Y * height), scale, radius))];
     }
@@ -310,14 +310,14 @@ public sealed class HoleList(Scene scene)
     /// <summary>True while the interface layer drags a hole. Setting it to false requests the sharp bake.</summary>
     public bool Dragging { get => _dragging; set { _dragging = value; scene.Wake(); } }
 
-    /// <summary>Adds a hole and returns its id, or -1 if there are already two.</summary>
+    /// <summary>Adds a hole and returns its id, or -1 if there are already Max.</summary>
     public int Place(Vector2 position)
     {
         int id = -1;
         Change(holes =>
         {
             if (holes.Count >= Max) return holes;
-            id = holes.Any(h => h.Id == 0) ? 1 : 0;
+            id = Enumerable.Range(0, Max).First(i => holes.All(h => h.Id != i));
             return [.. holes, At(id, position)];
         });
         return id;
