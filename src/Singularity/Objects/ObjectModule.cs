@@ -1,120 +1,421 @@
 using Singularity.Rendering;
 using Vortice.Direct2D1;
-using Vortice.DirectWrite;
 using Vortice.Mathematics;
 
 namespace Singularity.Objects;
 
-/// <summary>Phase 0 stub, to be replaced by 1B: writes the name of every dropped file where it was dropped, and logs it. Names can be dragged, also to another display.</summary>
+/// <summary>Falling objects, dropped files and pen drawings. All state is in the layers.</summary>
 sealed class ObjectModule(App app) : IObjectModule
 {
     public void CreateResources(Gpu gpu) { }
     public void ReleaseResources() { }
-    public IObjectLayer CreateLayer(Scene scene) => new Layer(app, scene);
+    public IObjectLayer CreateLayer(Scene scene) => new ObjectLayer(app, scene);
+}
 
-    sealed class Item(string name, Vector2 position)
+sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
+{
+    const int MaxObjects = 64;
+    /// <summary>At 100% scaling: pixels per second, pixels, and the eraser's width relative to the pen's.</summary>
+    const float MaxSpeed = 3500, PlaceholderSize = 72, EraserFactor = 3;
+    const float MaxSpin = 9, FadeSeconds = 0.25f;
+
+    readonly List<Item> _items = []; // The last one is on top.
+    readonly Collisions _collisions = new();
+    /// <summary>Follow the real holes with a slight delay, so that objects glide when one is moved or reset. Empty while there are no objects.</summary>
+    readonly List<(int Id, Vector2 Center)> _holes = [];
+    Canvas? _canvas;
+    Grab? _grab;
+    Vector2 _pointer;
+    (float Width, float Height, float Dpi) _surface;
+    Gpu? _gpu;
+    ID2D1SolidColorBrush? _fill, _outline;
+
+    // ----- Resources
+
+    public void CreateResources(Gpu gpu)
     {
-        public readonly string Name = name;
-        public Vector2 Position = position;
-        /// <summary>As last drawn, for hit tests.</summary>
-        public Rect Box;
+        _gpu = gpu;
+        _fill = gpu.D2D.CreateSolidColorBrush(new Color4(0.55f, 0.57f, 0.60f, 0.35f));
+        _outline = gpu.D2D.CreateSolidColorBrush(new Color4(0.9f, 0.9f, 0.9f, 0.7f));
     }
 
-    sealed class Layer(App app, Scene scene) : IObjectLayer
+    public void ReleaseResources()
     {
-        readonly List<Item> _items = [];
-        Item? _held;
-        Vector2 _grip;
-        Gpu? _gpu;
-        IDWriteTextFormat? _font;
-        ID2D1SolidColorBrush? _text, _back;
+        foreach (var item in _items) item.Sprite?.Dispose();
+        _canvas?.ReleaseBitmap();
+        _fill?.Dispose(); _outline?.Dispose();
+        (_gpu, _fill, _outline) = (null, null, null);
+    }
 
-        public void CreateResources(Gpu gpu)
+    public void SurfaceChanged()
+    {
+        var (old, now) = (_surface, (Width: (float)scene.Width, Height: (float)scene.Height, Dpi: scene.DpiScale));
+        _surface = now;
+        if (old == now || old.Width == 0) return;
+        _holes.Clear();
+        SyncHoles(null, 0);
+        var ratio = new Vector2(now.Width / old.Width, now.Height / old.Height);
+        foreach (var item in _items) // Same progress and angle; only the offset is in pixels.
         {
-            _gpu = gpu;
-            _text = gpu.D2D.CreateSolidColorBrush(new Color4(1, 1, 1));
-            _back = gpu.D2D.CreateSolidColorBrush(new Color4(0, 0, 0, 0.6f));
+            (item.Offset, item.Velocity) = (item.Offset * ratio, item.Velocity * ratio);
+            Follow(item);
         }
+        // Strokes are tied to pixels, so a new resolution turns them into an object.
+        if (_canvas is not null && (old.Width, old.Height) != (now.Width, now.Height)) Release(ratio);
+    }
 
-        public void ReleaseResources()
+    // ----- Input
+
+    public bool OnPointer(in PointerEvent e)
+    {
+        CheckTool();
+        var tool = app.Tools.Active;
+        if (e is { Kind: PointerKind.Down, Button: PointerButton.Left })
         {
-            _font?.Dispose(); _text?.Dispose(); _back?.Dispose();
-            (_gpu, _font, _text, _back) = (null, null, null, null);
+            if (tool is Tool.Pen or Tool.Eraser) { BeginStroke(e.Position, tool == Tool.Eraser); return true; }
+            return tool == Tool.Hand && BeginDrag(e);
         }
-
-        public void SurfaceChanged()
+        bool ends = e.Kind == PointerKind.Cancel || e is { Kind: PointerKind.Up, Button: PointerButton.Left };
+        if (_canvas is { Drawing: true } canvas)
         {
-            _font?.Dispose();
-            _font = _gpu!.DWrite.CreateTextFormat("Segoe UI", 20 * scene.DpiScale);
-            _font.WordWrapping = WordWrapping.NoWrap;
-        }
-
-        public bool OnPointer(in PointerEvent e)
-        {
-            var p = e.Position;
-            if (e is { Kind: PointerKind.Down, Button: PointerButton.Left })
-            {
-                _held = _items.FindLast(i => p.X >= i.Box.X && p.Y >= i.Box.Y && p.X < i.Box.X + i.Box.Width && p.Y < i.Box.Y + i.Box.Height);
-                if (_held is null) return false;
-                _grip = p - _held.Position;
-                return true;
-            }
-            if (_held is null) return false;
-            if (e.Kind == PointerKind.Move)
-            {
-                _held.Position = p - _grip;
-                if (app.SceneAt(scene.ToScreen(p)) is { } target && target != scene)
-                {
-                    var item = _held;
-                    _items.Remove(item);
-                    _held = null;
-                    Log.Write($"'{item.Name}' goes from {scene.Display.Name} to {target.Display.Name}");
-                    scene.HandOff(target, item);
-                }
-            }
-            else if (e.Kind is PointerKind.Up or PointerKind.Cancel)
-            {
-                Log.Write($"'{_held.Name}' released on {scene.Display.Name} at {_held.Position} ({e.Kind})");
-                _held = null;
-            }
+            if (e.Kind is PointerKind.Move or PointerKind.Up) canvas.MoveTo(e.Position);
+            if (ends) canvas.End();
             return true;
         }
-
-        public void Receive(object item, Vector2 pointer)
+        if (_grab is not { } grab) return false;
+        if (e.Kind == PointerKind.Move)
         {
-            _held = (Item)item;
-            _held.Position = pointer;
-            _grip = default;
-            _items.Add(_held);
-        }
-
-        public void OnDrop(FileDrop drop)
-        {
-            float line = 0;
-            foreach (string path in drop.Paths)
+            _pointer = e.Position;
+            var screen = scene.ToScreen(e.Position);
+            grab.Track(screen, e.Timestamp);
+            if (app.SceneAt(screen) is { } target && target != scene)
             {
-                Log.Write($"{scene.Display.Name}: dropped at {drop.Position}: {path}");
-                _items.Add(new(System.IO.Path.GetFileName(path), drop.Position + new Vector2(0, line++ * 40 * scene.DpiScale)));
+                _items.Remove(grab.Item);
+                _grab = null;
+                scene.HandOff(target, grab);
+            }
+        }
+        else if (ends)
+        {
+            if (e.Kind == PointerKind.Up) _pointer = e.Position;
+            var item = grab.Item;
+            Place(item, HeldPosition(grab));
+            item.Held = false;
+            // Paused objects stand still; a throw must not wait for the end of the pause.
+            item.Velocity = e.Kind == PointerKind.Up && !app.Paused ? Limit(grab.ThrowVelocity(scene.ToScreen(e.Position), e.Timestamp)) : default;
+            _grab = null;
+        }
+        return true;
+    }
+
+    bool BeginDrag(in PointerEvent e)
+    {
+        if (TopmostAt(e.Position) is not { } item) return false;
+        _items.Remove(item);
+        _items.Add(item);
+        var grip = (e.Position - item.Position) / Scale(item);
+        float reach = item.Size.Length() / 2; // A tiny object can be caught beside its edge, which would be far off once it grows.
+        _grab = new(item, grip.Length() > reach ? grip * (reach / grip.Length()) : grip);
+        _pointer = e.Position;
+        _grab.Track(scene.ToScreen(e.Position), e.Timestamp);
+        (item.Held, item.Velocity) = (true, default);
+        return true;
+    }
+
+    public void Receive(object item, Vector2 pointer)
+    {
+        SyncHoles(null, 0);
+        (_grab, _pointer) = ((Grab)item, pointer);
+        var received = _grab.Item;
+        MakeRoom();
+        _items.Add(received);
+        Place(received, HeldPosition(_grab));
+        received.Prepare(scene.DpiScale, app.Settings.Current.ObjectRotation);
+    }
+
+    public void OnDrop(FileDrop drop)
+    {
+        SyncHoles(null, 0);
+        float dpi = scene.DpiScale;
+        var margin = Vector2.Min(new(PlaceholderSize * dpi / 2), new Vector2(scene.Width, scene.Height) / 2);
+        int count = Math.Min(drop.Paths.Count, MaxObjects);
+        for (int i = 0; i < count; i++)
+        {
+            // Several files fan out in a sunflower pattern; collisions then sort out what still overlaps.
+            var (sin, cos) = MathF.SinCos(i * 2.4f);
+            var p = drop.Position + new Vector2(cos, sin) * (PlaceholderSize * 0.75f * dpi * MathF.Sqrt(i));
+            var item = new Item { HoleId = 0, Size = new(PlaceholderSize) };
+            Add(item, Vector2.Clamp(p, margin, new Vector2(scene.Width, scene.Height) - margin), 0.04);
+            if (!app.Paused) item.Shown *= 0.6f; // Pops up.
+            Thumbnails.Load(app, item, drop.Paths[i], dpi, app.IsShot);
+        }
+    }
+
+    public void ClearAll()
+    {
+        _canvas?.ReleaseBitmap();
+        (_canvas, _grab) = (null, null);
+        foreach (var item in _items) (item.Dying, item.Held) = (true, false);
+    }
+
+    // ----- Drawing
+
+    void BeginStroke(Vector2 p, bool erase)
+    {
+        float width = ToolState.Thicknesses[app.Tools.Thickness] * scene.DpiScale;
+        if (erase) _canvas?.Begin(p, width * EraserFactor / 2, null);
+        else (_canvas ??= new(scene.Width, scene.Height)).Begin(p, width / 2, ToolState.Colors[app.Tools.Color]);
+    }
+
+    void CheckTool() { if (_canvas is not null && app.Tools.Active == Tool.Hand) ReleaseDrawing(); }
+
+    public void ReleaseDrawing() => Release(Vector2.One);
+
+    void Release(Vector2 ratio)
+    {
+        if (_canvas is not { } canvas) return;
+        _canvas = null;
+        canvas.End();
+        canvas.ReleaseBitmap();
+        if (canvas.Cut() is not var (sprite, center)) return;
+
+        SyncHoles(null, 0);
+        float dpi = scene.DpiScale, side = MathF.Min(scene.Width, scene.Height);
+        float zoom = MathF.Min(1, side * MathF.Min(0.36f / sprite.Height, 0.55f / sprite.Width)); // Large drawings shrink to about a third of the screen.
+        var item = new Item { HoleId = 0, Size = new Vector2(sprite.Width, sprite.Height) / dpi, Sprite = sprite, ZoomTarget = zoom };
+        // People draw around the hole. Without a minimum such a drawing would be gone at once, the more so the larger it is.
+        var hole = Nearest(center * ratio).Center;
+        float axis = Orbit.For(hole, item.FullRadius(dpi), scene.Width, scene.Height).MeanAxis;
+        Add(item, center * ratio, Math.Clamp(item.FullRadius(dpi) / axis, 0.15f, 0.5f));
+        item.Zoom = 1 / item.Shown; // Appears exactly as drawn, wherever it is.
+    }
+
+    // ----- Placement
+
+    void Add(Item item, Vector2 position, double least)
+    {
+        MakeRoom();
+        _items.Add(item);
+        Place(item, position, least);
+        item.Shown = Orbit.SizeAt(item.S);
+        item.Prepare(scene.DpiScale, app.Settings.Current.ObjectRotation);
+    }
+
+    void MakeRoom()
+    {
+        int alive = 0;
+        Item? innermost = null;
+        foreach (var item in _items)
+        {
+            if (item.Dying) continue;
+            alive++;
+            if (!item.Held && (innermost is null || item.S < innermost.S)) innermost = item;
+        }
+        if (alive >= MaxObjects && innermost is not null) innermost.Dying = true;
+    }
+
+    /// <summary>Puts an object on the path through this position around the nearest hole. What the path can't reach, such as a corner, becomes offset.</summary>
+    void Place(Item item, Vector2 position, double least = 0)
+    {
+        item.HoleId = Nearest(position).Id;
+        var orbit = OrbitOf(item);
+        (double s, item.Angle) = orbit.Locate(position);
+        item.S = Math.Clamp(s, least, 1);
+        item.Path = orbit.At(item.S, item.Angle);
+        (item.Offset, item.PathVelocity) = (position - item.Path, default);
+    }
+
+    /// <summary>Recomputes the path position after the hole or the screen changed.</summary>
+    void Follow(Item item) => item.Path = OrbitOf(item).At(item.S, item.Angle);
+
+    Orbit OrbitOf(Item item)
+    {
+        var center = _holes[0].Center;
+        foreach (var hole in _holes) if (hole.Id == item.HoleId) center = hole.Center;
+        return Orbit.For(center, item.FullRadius(scene.DpiScale), scene.Width, scene.Height);
+    }
+
+    (int Id, Vector2 Center) Nearest(Vector2 p)
+    {
+        var best = _holes[0];
+        foreach (var hole in _holes) if (Vector2.DistanceSquared(p, hole.Center) < Vector2.DistanceSquared(p, best.Center)) best = hole;
+        return best;
+    }
+
+    /// <summary>Takes over added, moved and removed holes. Returns false while a moved one is still being followed.</summary>
+    /// <param name="holes">Null between frames: reads the settings, and only if nothing is known yet.</param>
+    bool SyncHoles(IReadOnlyList<HoleView>? holes, float dt)
+    {
+        if (holes is null && _holes.Count > 0) return true;
+        holes ??= HoleList.Layout(app.Settings.Current.HolesFor(scene.Id), scene.Width, scene.Height);
+        bool settled = true, removed = false;
+        foreach (var hole in holes)
+        {
+            int i = _holes.FindIndex(h => h.Id == hole.Id);
+            if (i < 0) { _holes.Add((hole.Id, hole.Center)); continue; }
+            var gap = hole.Center - _holes[i].Center;
+            bool close = gap.LengthSquared() < 0.25f;
+            _holes[i] = (hole.Id, close ? hole.Center : _holes[i].Center + gap * Ease(10, dt));
+            settled &= close;
+        }
+        for (int i = _holes.Count - 1; i >= 0; i--)
+        {
+            bool known = false;
+            foreach (var hole in holes) known |= hole.Id == _holes[i].Id;
+            if (known) continue;
+            _holes.RemoveAt(i);
+            removed = true;
+        }
+        if (removed) foreach (var item in _items) if (!_holes.Exists(h => h.Id == item.HoleId)) Place(item, item.Position);
+        return settled;
+    }
+
+    Item? TopmostAt(Vector2 p)
+    {
+        for (int i = _items.Count - 1; i >= 0; i--) if (!_items[i].Dying && _items[i].Contains(p, 5 * scene.DpiScale)) return _items[i];
+        return null;
+    }
+
+    float Scale(Item item) => MathF.Max(0.01f, item.Shown * item.Zoom * scene.DpiScale);
+    /// <summary>Never outside the screen: the pointer can be, where no other display is.</summary>
+    Vector2 HeldPosition(Grab grab) => Vector2.Clamp(_pointer - grab.Grip * Scale(grab.Item), default, new(scene.Width, scene.Height));
+    Vector2 Limit(Vector2 velocity)
+    {
+        float most = MaxSpeed * scene.DpiScale, speed = velocity.Length();
+        return speed > most ? velocity * (most / speed) : velocity;
+    }
+    static float Ease(float rate, float dt) => 1 - MathF.Exp(-rate * dt);
+
+    // ----- Simulation
+
+    public void Update(Frame frame)
+    {
+        CheckTool();
+        if (_items.Count > 0) Simulate(frame);
+        if (_items.Count == 0) _holes.Clear();
+        if (app.Tools.Active is Tool.Pen or Tool.Eraser) scene.Pointer = Pointer.Cross;
+        else if (_grab is not null) scene.Pointer = Pointer.Move;
+        else if (app.Tools.Active == Tool.Hand && scene.Cursor.Inside && TopmostAt(scene.Cursor.Position) is not null) scene.Pointer = Pointer.Hand;
+    }
+
+    void Simulate(Frame frame)
+    {
+        float dpi = scene.DpiScale, dt = frame.Dt;
+        bool settled = SyncHoles(frame.Holes, frame.RealDt), rotate = frame.Settings.ObjectRotation;
+        for (int i = _items.Count - 1; i >= 0; i--)
+        {
+            var item = _items[i];
+            if (item.Dying && (item.Opacity -= frame.RealDt / FadeSeconds) <= 0)
+            {
+                item.Sprite?.Dispose();
+                _items.RemoveAt(i);
+                continue;
+            }
+            settled &= !item.Dying;
+            Follow(item);
+            if (item.Arrived is { } loaded)
+            {
+                var position = item.Position;
+                (item.Arrived, item.Sprite, item.Size) = (null, loaded.Sprite, loaded.Size);
+                Follow(item);
+                item.Offset = position - item.Path; // The new size moves the path a little, not the object.
+            }
+            if (item.Zoom != item.ZoomTarget)
+            {
+                item.Zoom += (item.ZoomTarget - item.Zoom) * Ease(1.6f, dt);
+                if (MathF.Abs(item.Zoom - item.ZoomTarget) < 0.004f)
+                {
+                    item.Zoom = item.ZoomTarget;
+                    item.Sprite = item.Sprite?.Trim(item.Size.X * dpi * item.Zoom);
+                }
             }
         }
 
-        public void ReleaseDrawing() { }
-        public void ClearAll() { _items.Clear(); _held = null; }
-
-        public void Update(Frame frame) { if (_held is not null) scene.Pointer = Pointer.Move; }
-
-        public void DrawObjects(Frame frame)
+        // The held object sweeps from where it was to the pointer, however far that is, so it can't pass through others.
+        Vector2 from = default, to = default;
+        if (_grab is { } grab)
         {
-            float s = scene.DpiScale;
-            foreach (var item in _items)
-            {
-                using var layout = _gpu!.DWrite.CreateTextLayout(item.Name, _font!, scene.Width, 100 * s);
-                item.Box = new(item.Position.X - 8 * s, item.Position.Y - 4 * s, layout.Metrics.Width + 16 * s, layout.Metrics.Height + 8 * s);
-                _gpu.D2D.FillRectangle(item.Box, _back!);
-                _gpu.D2D.DrawTextLayout(item.Position, layout, _text!);
-            }
+            (from, to) = (grab.Item.Position, HeldPosition(grab));
+            grab.Item.Velocity = dt > 0 ? Limit((to - from) / dt) : default;
+            grab.Item.PathVelocity = default;
         }
+        int steps = dt > 0 ? Math.Clamp((int)MathF.Ceiling(MathF.Max(dt * 120 - 0.01f, Vector2.Distance(from, to) / (24 * dpi))), 1, 32) : 0;
+        for (int i = 1; i <= steps; i++) Step(dt / steps, frame.Settings, _grab?.Item, Vector2.Lerp(from, to, (float)i / steps));
+        if (_grab is not null) Place(_grab.Item, to);
 
-        public void DrawStrokes(Frame frame) { }
+        foreach (var item in _items)
+        {
+            float target = item.Dying && item.S <= 0 ? 0 : Orbit.SizeAt(item.S), gap = target - item.Shown;
+            item.Shown += gap * Ease(12, item.Held ? frame.RealDt : dt);
+            if (item.Held && MathF.Abs(gap) > 0.01f) settled = false;
+            item.Zoom = MathF.Min(item.Zoom, MathF.Max(item.ZoomTarget, 1 / item.Shown)); // A drawing dragged outward right away must not balloon.
+            item.Prepare(dpi, rotate);
+        }
+        if (frame.Paused && !settled) scene.RequestRedraw();
+    }
+
+    void Step(float dt, Settings settings, Item? held, Vector2 heldAt)
+    {
+        float dpi = scene.DpiScale, width = scene.Width, height = scene.Height, lifespan = settings.LifespanSeconds;
+        foreach (var item in _items)
+        {
+            item.Spin = Math.Clamp(item.Spin * MathF.Exp(-(item.Held ? 6 : 0.35f) * dt), -MaxSpin, MaxSpin);
+            if (settings.ObjectRotation) item.Rotation = MathF.IEEERemainder(item.Rotation + item.Spin * dt, MathF.Tau);
+            else (item.Rotation, item.Spin) = (item.Rotation * MathF.Exp(-6 * dt), 0);
+
+            if (item == held) { item.Offset = heldAt - item.Path; }
+            else
+            {
+                var orbit = OrbitOf(item);
+                item.Angle = MathF.IEEERemainder(item.Angle + orbit.AngularSpeed(item.S, item.Angle, lifespan) * dt, MathF.Tau);
+                item.S = Math.Max(0, item.S - dt / lifespan);
+                if (item.S == 0) item.Dying = true;
+                var path = orbit.At(item.S, item.Angle);
+                (item.PathVelocity, item.Path) = ((path - item.Path) / dt, path);
+
+                // An overdamped spring back to the path. It stiffens towards the end, so that every object really ends in its hole.
+                float rate = Math.Clamp(18 / MathF.Max(0.1f, (float)item.S * lifespan), 1, 12);
+                item.Velocity = Limit((item.Velocity - item.Offset * (0.15f * rate * rate * dt)) * MathF.Exp(-1.5f * rate * dt));
+                item.Offset += item.Velocity * dt;
+                item.Offset = Vector2.Clamp(item.Position, default, new(width, height)) - path;
+            }
+            item.Prepare(dpi, settings.ObjectRotation);
+        }
+        _collisions.Resolve(_items, width, height, dpi, dt);
+    }
+
+    // ----- Picture
+
+    public void DrawObjects(Frame frame)
+    {
+        if (_items.Count == 0) return;
+        var d2d = _gpu!.D2D;
+        foreach (var item in _items)
+        {
+            var size = item.Size * Scale(item);
+            if (size.X < 0.5f && size.Y < 0.5f) continue;
+            d2d.Transform = Matrix3x2.CreateRotation(item.Rotation) * Matrix3x2.CreateTranslation(item.Position);
+            var box = new Rect(-size.X / 2, -size.Y / 2, size.X, size.Y);
+            float opacity = Math.Clamp(item.Opacity, 0, 1);
+            if (item.Sprite is { } sprite)
+            {
+                d2d.DrawBitmap(sprite.For(size.X).Bitmap(_gpu), box, opacity, BitmapInterpolationMode.Linear, null);
+                continue;
+            }
+            (_fill!.Opacity, _outline!.Opacity) = (opacity, opacity);
+            var shape = new RoundedRectangle { Rect = box, RadiusX = size.X * 0.12f, RadiusY = size.X * 0.12f };
+            d2d.FillRoundedRectangle(shape, _fill);
+            d2d.DrawRoundedRectangle(shape, _outline, MathF.Max(1, size.X * 0.02f));
+        }
+        d2d.Transform = Matrix3x2.Identity;
+    }
+
+    public void DrawStrokes(Frame frame)
+    {
+        _canvas?.Draw(_gpu!);
+        if (app.Tools.Active != Tool.Eraser || !scene.Cursor.Inside) return;
+        float radius = ToolState.Thicknesses[app.Tools.Thickness] * scene.DpiScale * EraserFactor / 2;
+        _outline!.Opacity = 1;
+        _gpu!.D2D.DrawEllipse(new(scene.Cursor.Position, radius, radius), _outline, scene.DpiScale);
     }
 }
