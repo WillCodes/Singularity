@@ -1,7 +1,8 @@
 # Build output
 bin/
 obj/
-publish/
+/publish/
+/dist/
 .vs/
 .idea/
 *.user
