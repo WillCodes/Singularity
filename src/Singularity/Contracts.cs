@@ -94,7 +94,7 @@ public interface ILayer
 /// <summary>1A. Shares shaders, and a bake between scenes with equal render size and holes.</summary>
 public interface IHoleModule : IModule<IHoleLayer>;
 
-/// <summary>1A. The background of one display: holes, disk, stars, bloom and mouse wake.</summary>
+/// <summary>1A. The background of one display: holes, disks, glow and mouse wake.</summary>
 public interface IHoleLayer : ILayer
 {
     /// <summary>
