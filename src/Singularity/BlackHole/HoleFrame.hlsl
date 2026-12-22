@@ -134,6 +134,8 @@ float3 PSUp(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 float3 Composite(float2 pixel, float2 uv, bool stirred)
 {
     float3 wake = stirred ? Wake.SampleLevel(Linear, uv, 0).xyz : 0;
+    // The haze reaches far into empty space, where moving the mouse should change nothing.
+    if (stirred) wake *= lerp(1, smoothstep(0.03, 0.25, dot(Glow.SampleLevel(Linear, uv, 0), float3(0.2126, 0.7152, 0.0722)) * GlowPower), Haze);
     uv += wake.xy * float2(1 / Aspect, 1);
     float4 disk = Source.SampleLevel(Bordered, (uv - Region.xy) / Region.zw, 0);
     float3 glow = Glow.SampleLevel(Linear, uv, 0) * GlowPower * lerp(Light, 1, 0.4);

@@ -218,7 +218,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         while (_bakeTimer!.TryRead(out double ms, out int work))
         {
             if (ms > BakeBudget) _workPerFrame = Math.Max(1, Math.Min(_workPerFrame, (int)(_workPerFrame * BakeBudget / ms)));
-            else if (ms < BakeBudget * 0.6 && work > _workPerFrame / 2) _workPerFrame = Math.Min(10000, _workPerFrame * 5 / 4 + 1);
+            else if (ms < BakeBudget * 0.6 && work > _workPerFrame / 2) _workPerFrame = Math.Min(4500, _workPerFrame * 5 / 4 + 1);
             _bakeCost += ms;
             _bakeSteps++;
             _longestStep = Math.Max(_longestStep, ms);

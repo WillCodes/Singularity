@@ -214,7 +214,7 @@ sealed class Bake : IDisposable
         var origin = new Vector2(Key.Holes.Average(h => h.X), Key.Holes.Average(h => h.Y));
         var constants = new Constants
         {
-            Width = Key.Width, Height = Key.Height, Origin = origin, Scale = Key.Scale, Step = _draft ? 0.2f : 0.15f,
+            Width = Key.Width, Height = Key.Height, Origin = origin, Scale = Key.Scale, Step = !_draft ? 0.15f : Key.Holes.Length > 4 ? 0.27f : 0.2f,
             Tilt = new(cosRoll, sinRoll, cosUp, sinUp), Samples = _draft ? DraftSamples : SharpSamples, Slices = _slices,
         };
         for (int i = 0; i < HoleList.Max; i++)
