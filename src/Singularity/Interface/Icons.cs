@@ -27,6 +27,9 @@ static class Icons
     public static readonly Vector2[][] StartUp =
         [[new(2, 3), new(18, 3), new(18, 14.5f), new(2, 14.5f), new(2, 3)], [new(6.5f, 17.8f), new(13.5f, 17.8f)], [new(8.2f, 6), new(12.4f, 8.75f), new(8.2f, 11.5f), new(8.2f, 6)]];
 
+    /// <summary>A bar with three buttons.</summary>
+    public static readonly Vector2[][] Toolbar =
+        [[new(1.5f, 6), new(18.5f, 6), new(18.5f, 14), new(1.5f, 14), new(1.5f, 6)], [new(5.4f, 10), new(5.6f, 10)], [new(9.9f, 10), new(10.1f, 10)], [new(14.4f, 10), new(14.6f, 10)]];
     /// <summary>Gas on its way around a hole, seen from above.</summary>
     public static readonly Vector2[][] DiskSpeed = [Tilted(0, 1, new(2.6f), _ => true), .. Enumerable.Range(0, 3).Select(i => Arm(i / 3f))];
     /// <summary>A light behind drifting mist.</summary>

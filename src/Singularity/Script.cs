@@ -9,7 +9,7 @@ namespace Singularity;
 /// they may lie outside, on another display.
 ///   on DISPLAY                                    choose the display for what follows (default: the first)
 ///   move X Y | glide X Y SECONDS | down [left|right] | up [left|right] | drop X Y PATH
-///   tool NAME | color N | thickness N | command NAME | pause | resume | enable DISPLAY | disable DISPLAY | hide DISPLAY | show DISPLAY
+///   toolbar on | toolbar off | tool NAME | color N | thickness N | command NAME | pause | resume | enable DISPLAY | disable DISPLAY | hide DISPLAY | show DISPLAY
 ///   hole place X Y | hole move ID X Y | hole remove ID | hole reset | hole drag on|off (what the interface sets while a hole is held)
 /// </summary>
 sealed class Script
@@ -32,7 +32,7 @@ sealed class Script
         int expected = words.ElementAtOrDefault(1) switch
         {
             "glide" or "drop" => 5, "move" => 4, "down" or "up" => Math.Clamp(words.Length, 2, 3), "pause" or "resume" => 2,
-            "on" or "tool" or "color" or "thickness" or "command" or "enable" or "disable" or "hide" or "show" => 3, _ => -1,
+            "on" or "toolbar" or "tool" or "color" or "thickness" or "command" or "enable" or "disable" or "hide" or "show" => 3, _ => -1,
         };
         if (words.ElementAtOrDefault(1) == "hole")
         {
@@ -70,6 +70,7 @@ sealed class Script
                 case "thickness": app.Tools.Thickness = (int)Number(w[1]); break;
                 case "command": app.Post(Enum.Parse<Command>(w[1], true)); break;
                 case "pause" or "resume": app.Paused = w[0] == "pause"; break;
+                case "toolbar": app.Settings.Update(s => s with { ShowToolbar = w[1] == "on" }); break;
                 case "enable" or "disable": app.Settings.Update(s => s.WithDisplay(w[1], w[0] == "enable")); break;
                 case "hide" or "show": app.SetVisible(w[1], w[0] == "show"); break;
                 case "hole": Hole(w[1..]); break;

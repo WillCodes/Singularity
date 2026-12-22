@@ -12,11 +12,11 @@ namespace Singularity.Interface;
 sealed class Flyout : Form
 {
     // Units at 100% scaling.
-    const float Wide = 320, Inset = 10, Button = 40, Row = 38, Wheel = 168, Tiles = 92, Gap = 8, Distance = 10, Border = 7, Threshold = 4;
+    const float Wide = 340, Inset = 10, Button = 40, Row = 38, Wheel = 168, Tiles = 92, Gap = 8, Distance = 10, Border = 7, Threshold = 4;
     const float Darkest = 0.1f, Smallest = 0.7f, Largest = 2;
 
     readonly App _app;
-    readonly IconButton _pause, _rotation, _hidden, _startUp, _color, _quit, _reset;
+    readonly IconButton _pause, _rotation, _hidden, _toolbar, _startUp, _color, _quit, _reset;
     readonly Slider _fps, _lifespan, _mouse, _diskSpeed, _haze, _chaos, _brightness;
     readonly ColorWheel _wheel;
     readonly List<(DisplayInfo Display, DisplayTile Tile)> _tiles = [];
@@ -66,6 +66,11 @@ sealed class Flyout : Form
         _pause = new("Pause", (g, r, c) => Icons.Draw(g, app.Paused ? Icons.Play : Icons.Pause, r, c), () => { app.Paused = !app.Paused; StateChanged?.Invoke(); }, () => app.Paused, () => app.Paused ? "Resume" : "Pause");
         _rotation = Switch("Object rotation", Glyph(Icons.Rotate), () => S().ObjectRotation, on => Set(s => s with { ObjectRotation = on }));
         _hidden = Switch("Pause when the desktop is not visible", Glyph(Icons.Hidden), () => S().PauseWhenHidden, on => Set(s => s with { PauseWhenHidden = on }));
+        _toolbar = Switch("Show toolbar", Lines(Icons.Toolbar), () => S().ShowToolbar, on =>
+        {
+            if (!on) app.Tools.Active = Tool.Hand; // Nothing else could end drawing or hole placement.
+            Set(s => s with { ShowToolbar = on });
+        });
         _startUp = new("Start with Windows", Lines(Icons.StartUp), ToggleStartUp, () => _startState == StartUp.State.On, () => _startState switch
         {
             StartUp.State.On => "Start with Windows: on",
@@ -87,7 +92,7 @@ sealed class Flyout : Form
         _brightness = new("Brightness", Glyph(Icons.Brightness), () => Even(46), () => (_light.V - Darkest) / (1 - Darkest), i => SetLight(_light with { V = Darkest + (1 - Darkest) * i / 45 }), () => $"{_light.V * 100:0}%", DrawBrightness);
         _reset = new("Default light colour", Glyph(Icons.Reset), () => { _light = Hsv.From(Settings.DefaultLightColor); Set(s => s with { LightColor = Settings.DefaultLightColor }); });
 
-        Controls.AddRange([_pause, _rotation, _hidden, _color, _startUp, _quit, _fps, _lifespan, _mouse, _diskSpeed, _haze, _chaos]);
+        Controls.AddRange([_pause, _rotation, _hidden, _toolbar, _color, _startUp, _quit, _fps, _lifespan, _mouse, _diskSpeed, _haze, _chaos]);
         foreach (var display in app.Displays)
         {
             var tile = new DisplayTile(display.Name, () => Set(s => s.WithDisplay(display.Id, !s.IsEnabled(display.Id))), () => S().IsEnabled(display.Id));
@@ -211,7 +216,7 @@ sealed class Flyout : Form
         SuspendLayout();
         _dividers.Clear();
         float y = Inset, x = Inset;
-        foreach (var button in new[] { _pause, _rotation, _hidden, _color }) { Put(button, x, y, Button, Button); x += Button + 4; }
+        foreach (var button in new[] { _pause, _rotation, _hidden, _toolbar, _color }) { Put(button, x, y, Button, Button); x += Button + 4; }
         Put(_startUp, Wide - Inset - 2 * Button - 4, y, Button, Button);
         Put(_quit, Wide - Inset - Button, y, Button, Button);
         y += Button + Gap;

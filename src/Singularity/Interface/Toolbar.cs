@@ -42,13 +42,14 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     Vector2 _grabStart;
     bool _moving;
 
+    bool Shown => app.Settings.Current.ShowToolbar;
     bool Placing => app.Tools.Active == Tool.PlaceHoles;
     bool Drawing => app.Tools.Active is Tool.Pen or Tool.Eraser;
     IReadOnlyList<HoleView> Holes => HoleList.Layout(app.Settings.Current.HolesFor(scene.Id), scene.Width, scene.Height);
 
     // ----- Resources and layout
 
-    public void CreateResources(Rendering.Gpu gpu) { }
+    public void CreateResources(Rendering.Gpu gpu) => _barFade = Shown ? Faint : 0;
 
     public void ReleaseResources()
     {
@@ -152,9 +153,9 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
 
     IEnumerable<Panel> Panels()
     {
-        if (Drawing && _open != Act.None) yield return _pop;
-        if (Drawing) yield return _draw;
-        yield return _bar;
+        if (Shown && Drawing && _open != Act.None) yield return _pop;
+        if (Shown && Drawing) yield return _draw;
+        if (Shown) yield return _bar;
         if (Placing) yield return _pill;
     }
 
@@ -316,6 +317,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     public void Update(Frame frame)
     {
         if (!Placing) EndDrag(false); // Another display can change the tool.
+        if (!Shown && _grab is not null) { EndMove(false); _pressed = default; }
         // The router keeps a Leave to itself during another layer's drag, so ask the cursor as well.
         var pointer = scene.Cursor.Inside || _drag is not null || _grab is not null || _pressed != default ? _pointer : null;
         if (!Drawing) _open = Act.None;
@@ -333,7 +335,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
 
         bool near = Placing || _moving || _open != Act.None || pointer is { } p && Panels().Any(panel => Distance(panel.Bounds, p) < NearDistance * _s);
         // Every fade must run, hence | instead of ||.
-        bool moving = Ease(ref _barFade, near ? 1 : Faint, frame.RealDt, near ? 12 : 4)
+        bool moving = Ease(ref _barFade, !Shown ? 0 : near ? 1 : Faint, frame.RealDt, near || !Shown ? 12 : 4)
             | Ease(ref _drawFade, Drawing ? 1 : 0, frame.RealDt, 16)
             | Ease(ref _popFade, _open != Act.None ? 1 : 0, frame.RealDt, 18)
             | Ease(ref _pillFade, Placing ? 1 : 0, frame.RealDt, 12)
@@ -420,7 +422,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         // Each row slides out from under the one before.
         if (_popFade > 0) DrawPanel(paint, _pop, _popFade * _drawFade, _popFade);
         if (_drawFade > 0) DrawPanel(paint, _draw, _drawFade * _barFade, _drawFade);
-        DrawPanel(paint, _bar, _barFade);
+        if (_barFade > 0) DrawPanel(paint, _bar, _barFade);
         if (_tipFade > 0) DrawTip(paint);
     }
 

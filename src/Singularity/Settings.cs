@@ -39,6 +39,8 @@ public sealed record Settings
     /// <summary>1 to HoleList.Max holes per display id. Change them through <see cref="HoleList"/>.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<Hole>> DisplayHoles { get; init; } = new Dictionary<string, IReadOnlyList<Hole>>();
 
+    /// <summary>Of every display. Without it only the drag tool can be used.</summary>
+    public bool ShowToolbar { get; init; } = true;
     /// <summary>Where the user dragged the toolbar, per display id.</summary>
     public IReadOnlyDictionary<string, Anchor> ToolbarPlaces { get; init; } = new Dictionary<string, Anchor>();
     /// <summary>Where the user dragged the flyout; null until then, which puts it beside the tray icon.</summary>
