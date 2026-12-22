@@ -272,7 +272,20 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     }
 
     /// <summary>The last hole cannot be removed. The contracts do not tell whether there is anything to release or clear, so those stay as they are.</summary>
-    bool Enabled(Item item) => item.Act != Act.Bin || Holes.Count > 1;
+    /// <summary>Release and clear act on every display.</summary>
+    bool Enabled(Item item) => item.Act switch
+    {
+        Act.Bin => Holes.Count > 1,
+        Act.Release => AnyLayer(o => o.HasStrokes),
+        Act.Clear => AnyLayer(o => o.HasStrokes || o.HasObjects),
+        _ => true,
+    };
+
+    bool AnyLayer(Func<IObjectLayer, bool> test)
+    {
+        foreach (var scene in app.Scenes) if (test(scene.Objects)) return true;
+        return false;
+    }
 
     bool Active(Item item) => item.Act switch
     {

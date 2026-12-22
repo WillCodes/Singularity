@@ -123,6 +123,9 @@ public interface IObjectLayer : ILayer
     void ReleaseDrawing();
     /// <summary>Remove all objects and strokes.</summary>
     void ClearAll();
+    /// <summary>For the toolbar, which dims commands that have nothing to act on.</summary>
+    bool HasStrokes { get; }
+    bool HasObjects { get; }
     /// <summary>Advance by frame.Dt, which is 0 while paused. Objects follow a hole by Hole.Id; if that id is gone, take the nearest one.</summary>
     void Update(Frame frame);
     /// <summary>Inside BeginDraw/EndDraw on gpu.D2D. Restore Transform and pop every layer or clip.</summary>

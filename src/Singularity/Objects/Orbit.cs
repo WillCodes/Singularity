@@ -34,7 +34,7 @@ readonly record struct Orbit(Vector2 Center, float Left, float Top, float Right,
     }
 
     /// <summary>
-    /// How fast the angle grows. A shorter lifespan orbits faster, so that a spiral stays visible. The speed in pixels is set
+    /// How fast the angle changes. A shorter lifespan orbits faster, so that a spiral stays visible. The speed in pixels is set
     /// first, because the pixels per radian differ between the quarters and would make it jump where they meet.
     /// </summary>
     public float AngularSpeed(double s, float angle, float lifespan)

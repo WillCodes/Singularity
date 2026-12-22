@@ -169,6 +169,9 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
 
     void CheckTool() { if (_canvas is not null && app.Tools.Active == Tool.Hand) ReleaseDrawing(); }
 
+    public bool HasStrokes => _canvas is not null;
+    public bool HasObjects => _items.Count > 0;
+
     public void ReleaseDrawing() => Release(Vector2.One);
 
     void Release(Vector2 ratio)
@@ -367,7 +370,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
             else
             {
                 var orbit = OrbitOf(item);
-                item.Angle = MathF.IEEERemainder(item.Angle + orbit.AngularSpeed(item.S, item.Angle, lifespan) * dt, MathF.Tau);
+                item.Angle = MathF.IEEERemainder(item.Angle - orbit.AngularSpeed(item.S, item.Angle, lifespan) * dt, MathF.Tau); // Anticlockwise on screen, like the gas of the disk.
                 item.S = Math.Max(0, item.S - dt / lifespan);
                 if (item.S == 0) item.Dying = true;
                 var path = orbit.At(item.S, item.Angle);
