@@ -195,7 +195,7 @@ float2 Fray(float2 p)
     return (broad * float2(3.4, 4.6) + fine * float2(1.2, 1.3)) * smoothstep(3.4, 11, near) * size * Unit * Wild;
 }
 
-// Shock waves at a point: moves it for the refraction, and returns the light of the front and of the impact.
+// Shock waves at a point: moves it, and returns the light of the front and of the impact.
 float2 Shocks(float2 p, inout float2 uv)
 {
     float2 light = 0;
@@ -210,7 +210,14 @@ float2 Shocks(float2 p, inout float2 uv)
         light.x += Impact[i].x * (1.5 * rim + 0.42 * behind * (0.4 + 1.8 * fine)) * lerp(0.25, 1.75, smoothstep(0.32, 0.68, broad));
         float edge = (r - Impact[i].z) / (0.55 * Impact[i].z);
         light.y += Impact[i].y * exp(-edge * edge);
-        uv -= d / max(r, 1e-5) * x * ring * Front[i].w * 0.9 * saturate(Impact[i].x) * float2(1 / Aspect, 1);
+        // The blow: what the front reaches is thrown outwards, by a different amount in every direction, so that smooth strands
+        // buckle; then it swings back and settles. The shadow and its ring do not move.
+        float size = Impact[i].z, reach = 0.45 * size + Front[i].w, y = (Front[i].z - r) / reach;
+        float around = 6.2831853 * angle, far = r / size; // Whole numbers of waves around the circle, twisted, so that no two strands bend alike.
+        float kink = 0.5 * sin(3 * around + 1.9 * far) + 0.34 * sin(7 * around - 3.1 * far + 1) + 0.2 * sin(13 * around + 5.3 * far + 2);
+        float push = y > 0 ? sin(2.1 * y) * exp(-0.75 * y) : 0;
+        push *= 0.62 * reach * pow(saturate(Impact[i].x), 0.55) * (1 + 0.75 * kink) * smoothstep(1.02, 1.7, far);
+        uv -= d / max(r, 1e-5) * push * float2(1 / Aspect, 1);
     }
     return light;
 }
