@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+publish/
+.vs/
+.idea/
+*.user
+
+# Markdown written for or by agents (plans, briefs, notes). Only the README is tracked.
+*.md
+!/README.md
+.claude/
+
+# Local output
+shots/
+settings.json
+*.log
