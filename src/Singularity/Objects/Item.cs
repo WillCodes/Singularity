@@ -18,6 +18,8 @@ sealed class Item
     // Deviation from it
     public Vector2 Offset, Velocity;
     public float Rotation, Spin;
+    /// <summary>Radians per second to which Spin returns: a turn in 20 to 45 seconds, either way.</summary>
+    public readonly float IdleSpin = (Random.Shared.Next(2) * 2 - 1) * (0.14f + 0.17f * Random.Shared.NextSingle());
 
     // Size: Shown follows the progress, Zoom is a second factor for drawings, which first appear at the size they were drawn.
     public float Shown = 1, Zoom = 1, ZoomTarget = 1;

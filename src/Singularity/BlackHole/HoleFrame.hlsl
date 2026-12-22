@@ -27,8 +27,8 @@ cbuffer Frame : register(b0)
     float4 Tilt;         // As in HoleBake.hlsl.
     float4 Holes[12];    // Centre x, y; size (1, or less if it is being swallowed by another); Id.
     float4 Front[10];    // Shock waves: centre x, y; radius; width.
-    float4 Impact[10];   // Their strength; the flash of the impact; radius of the shadow; a random number.
-    float4 Burst[10];    // What they tore off: seconds since the impact; number; strength.
+    float4 Impact[10];   // Their light; the flash of the impact; radius of the shadow; a random number.
+    float4 Burst[10];    // Seconds since the impact, negative while the gas is drawn in; number; strength; how far it throws the gas.
     int BurstCount;      // At least ShockCount: strands outlive their wave.
     int AnyLoose;        // Whether Loose holds anything.
 };
@@ -198,16 +198,20 @@ float2 Fray(float2 p)
     return (broad * float2(3.4, 4.6) + fine * float2(1.2, 1.3)) * smoothstep(3.4, 11, near) * size * Unit * Wild;
 }
 
-// Shock waves at a point: moves it, and returns the light of the front and of the impact.
-float2 Shocks(float2 p, inout float2 uv)
+// Seconds after the impact at which a front reaches a distance, in radii of the shadow. The inverse of the radius in HoleLayer.cs.
+float Arrival(float far) { return max(0, far - 0.95) / (3 + far / 1.9); }
+
+// Shock waves at a point: moves it, and returns the light of the front and of the impact, and how much the gas is dimmed.
+// still: the same point without the blow, which loose strands do not feel.
+float3 Shocks(float2 p, inout float2 uv, inout float2 still)
 {
-    float2 light = 0;
+    float3 light = 0;
     float rest = 1; // The youngest comes first. Behind its front the older ones have no say any more; added up, they would shred the picture.
     for (int i = 0; i < ShockCount; i++)
     {
         float2 d = p - Front[i].xy;
         float r = length(d), x = (r - Front[i].z) / Front[i].w;
-        float ring = exp(-x * x), rim = exp(-x * x * (x > 0 ? 90 : 30)), behind = x < 0 ? exp(1.6 * x) : rim; // Sharp outside, a long glow inside.
+        float rim = exp(-x * x * (x > 0 ? 90 : 30)), behind = x < 0 ? exp(1.6 * x) : rim; // Sharp outside, a long glow inside.
         // Uneven around the circle, or it would look like a drawn one.
         float angle = atan2(d.y, d.x) / 6.2831853 + Impact[i].w;
         float broad = Smoke.SampleLevel(Tiled, float2(angle, Impact[i].w), 6).y, fine = Smoke.SampleLevel(Tiled, float2(angle * 3, 0.10 * r / Impact[i].z), 2).x;
@@ -216,11 +220,11 @@ float2 Shocks(float2 p, inout float2 uv)
         light.y += Impact[i].y * exp(-edge * edge);
         // The blow: what the front reaches is thrown outwards, by a different amount in every direction, so that smooth strands
         // buckle; then it swings back and settles. The shadow and its ring do not move.
-        float size = Impact[i].z, reach = 1.1 * size + Front[i].w, y = (Front[i].z - r) / reach;
-        float around = 6.2831853 * angle, far = r / size; // Whole numbers of waves around the circle, twisted, so that no two strands bend alike.
+        float size = Impact[i].z, far = r / size, age = Burst[i].x, y = 2.7 * (age - Arrival(far));
+        float around = 6.2831853 * angle; // Whole numbers of waves around the circle, twisted, so that no two strands bend alike.
         float kink = 0.5 * sin(3 * around + 1.9 * far) + 0.34 * sin(7 * around - 3.1 * far + 1) + 0.2 * sin(13 * around + 5.3 * far + 2);
         float push = y > 0 ? sin(2.1 * y) * exp(-0.75 * y) : 0;
-        push *= 1.5 * reach * pow(saturate(Impact[i].x), 0.45) * (1 + 0.85 * kink);
+        push *= 2.2 * size * Burst[i].w * (1 + 0.85 * kink);
         // Never past the shadow, and nowhere so steep that the picture would fold over itself.
         float room = max(0, r - 1.02 * size);
         push = push > 0 ? push * room / (push + room + 1e-5) : 0.6 * push * smoothstep(1.02, 2, far);
@@ -228,7 +232,13 @@ float2 Shocks(float2 p, inout float2 uv)
         float side = 0.6 * sin(5 * around - 2.7 * far + 4) + 0.4 * sin(11 * around + 4.1 * far);
         float2 away = d / max(r, 1e-5);
         uv -= (away + 0.48 * side * float2(-away.y, away.x)) * push * rest * float2(1 / Aspect, 1);
-        rest *= 1 - smoothstep(0, 0.5, y) * saturate(5 * Impact[i].x);
+        rest *= 1 - smoothstep(0, 0.5, y) * saturate(3 * Burst[i].w);
+        // Before the blow the hole takes a breath: everything is drawn towards it and darkens, until the front throws it back.
+        float breath = (age < 0 ? smoothstep(-0.5, 0, age) : exp(-age / 0.35)) * (1 - smoothstep(0, 0.3, y)) * smoothstep(1, 1.7, far) * exp(-max(0, far - 1.7) / 3.5);
+        float2 inwards = away * breath * 0.42 * size * (1 + 0.3 * kink) * float2(1 / Aspect, 1);
+        uv += inwards;
+        still += inwards;
+        light.z = max(light.z, 0.4 * breath);
     }
     return light;
 }
@@ -239,8 +249,14 @@ float3 Composite(float2 pixel, float2 uv, bool stirred)
     // The haze reaches far into empty space, where moving the mouse should change nothing.
     if (stirred) wake *= lerp(1, smoothstep(0.03, 0.25, dot(Glow.SampleLevel(Linear, uv, 0), float3(0.2126, 0.7152, 0.0722)) * GlowPower), Haze);
     uv += wake.xy * float2(1 / Aspect, 1);
-    float2 shock = 0, still = uv; // Loose strands fly with the wave and are not bent by it, nor is the glow, most of which is theirs then.
-    [branch] if (ShockCount > 0) shock = Shocks(uv * float2(Aspect, 1), uv);
+    float3 shock = 0;
+    float2 still = uv; // Loose strands fly with the wave and are not bent by it, nor is the glow, most of which is theirs then.
+    [branch] if (ShockCount > 0)
+    {
+        shock = Shocks(uv * float2(Aspect, 1), uv, still);
+        uv = clamp(uv, 0.001, 0.999); // There is no picture beyond the display to draw in, so its edge is stretched.
+        still = clamp(still, 0.001, 0.999);
+    }
     float2 frayed = uv;
     [branch] if (Wild > 0) frayed += Fray(uv * float2(Aspect, 1)) * float2(1 / Aspect, 1);
     float4 disk = Source.SampleLevel(Bordered, (frayed - Region.xy) / Region.zw, 0);
@@ -255,7 +271,7 @@ float3 Composite(float2 pixel, float2 uv, bool stirred)
     [branch] if (ShockCount > 0)
     {
         // The gas flares up where the wave passes; in empty space only the wave itself glows.
-        color *= 1 + 3.2 * shock.x + 2.6 * shock.y;
+        color *= (1 - shock.z) * (1 + 3.2 * shock.x + 2.6 * shock.y);
         color += lerp(Light, 1, 0.12 + 0.3 * saturate(shock.x - 0.5)) * Power * (0.24 * shock.x + 0.35 * shock.y) * (1 - 0.9 * disk.a);
     }
     // Filmic curve, then sRGB, then noise of one 8-bit step against banding.

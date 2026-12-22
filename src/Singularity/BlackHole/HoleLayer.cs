@@ -330,17 +330,21 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             var hole = bake.Key.Holes[i];
             constants.Holes[i] = new(hole.X / bake.Key.Height, hole.Y / bake.Key.Height, hole.Z, hole.W);
         }
-        // A wave starts at the edge of the shadow, fast, and slows down while it widens and fades.
+        // A wave starts at the edge of the shadow and grows as if it came closer at a steady speed: ever faster, and past every edge
+        // of the display before WaveLife. Radius and its inverse are in HoleFrame.hlsl as well.
         float shadow = 2.6f * frame.Holes[0].DiskRadius / HoleShape.OuterRadius / scene.Height;
         for (int i = scene.Shocks.Count - 1; i >= 0; i--) // The youngest first: the old ones have no wave any more, only strands.
         {
             var shock = scene.Shocks[i];
             int n = constants.BurstCount++;
-            float t = MathF.Min(1, shock.Age / Shock.WaveLife), left = 1 - t, rise = MathF.Min(1, shock.Age / 0.05f);
-            constants.Fronts[n] = new(shock.Center / scene.Height, shadow * (0.95f + 4 * (1 - MathF.Pow(left, 2.6f))), shadow * (0.22f + 0.5f * t));
-            constants.Powers[n] = new(shock.Strength * MathF.Pow(left, 1.7f) * rise, shock.Strength * rise * MathF.Exp(-shock.Age / 0.2f), shadow, shock.Number * 0.618034f % 1);
-            constants.Bursts[n] = new(shock.Age, shock.Number, shock.Strength, 0);
-            if (t < 1) constants.ShockCount = n + 1;
+            float age = MathF.Max(0, shock.Age), rise = MathF.Min(1, age / 0.05f), breath = MathF.Min(0, shock.Age) / Shock.Breath + 1;
+            float radius = age < Shock.WaveLife ? (0.95f + 3 * age) / (1 - age / 1.9f) : 0;
+            constants.Fronts[n] = new(shock.Center / scene.Height, shadow * radius, shadow * (0.13f + 0.1f * radius));
+            // The light gathers at the edge of the shadow, and then it bursts.
+            float flash = shock.Age < 0 ? 0.3f * breath * breath : MathF.Max(0.3f, rise) * MathF.Exp(-age / 0.2f);
+            constants.Powers[n] = new(shock.Strength * rise * (0.3f + 0.7f * MathF.Exp(-age / 0.7f)), shock.Strength * flash, shadow, shock.Number * 0.618034f % 1);
+            constants.Bursts[n] = new(shock.Age, shock.Number, shock.Strength, MathF.Pow(shock.Strength, 0.45f) * MathF.Pow(MathF.Max(0, 1 - age / 1.8f), 0.8f));
+            if (age < Shock.WaveLife) constants.ShockCount = n + 1;
         }
         constants.Loose = constants.Wild > 0 || constants.BurstCount > 0 ? 1 : 0;
         return constants;

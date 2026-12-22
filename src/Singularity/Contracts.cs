@@ -289,13 +289,15 @@ public sealed class Scene
 public sealed class Shock(Vector2 center, float strength, int number)
 {
     public const int Max = 10;
-    /// <summary>Seconds until the wave is gone, and until the last strand it tore off is.</summary>
-    public const float WaveLife = 1.7f, Life = 3.5f;
+    /// <summary>Seconds in which the hole draws the gas in before the blast; Age is negative then.</summary>
+    public const float Breath = 0.5f;
+    /// <summary>Seconds until the wave has left any display, and until the last strand it tore off is gone.</summary>
+    public const float WaveLife = 1.85f, Life = 3.5f;
     public Vector2 Center => center;
     public float Strength => strength;
     /// <summary>Counts up, so that no two look alike.</summary>
     public int Number => number;
-    public float Age { get; internal set; }
+    public float Age { get; internal set; } = -Breath;
 }
 
 /// <summary>Where the pointer is on a scene. When Inside is false (over another window or display) Position is the last known one and Velocity is 0.</summary>

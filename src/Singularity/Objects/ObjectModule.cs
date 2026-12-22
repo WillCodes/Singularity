@@ -368,7 +368,8 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         float dpi = scene.DpiScale, width = scene.Width, height = scene.Height, lifespan = settings.LifespanSeconds;
         foreach (var item in _items)
         {
-            item.Spin = Math.Clamp(item.Spin * MathF.Exp(-(item.Held ? 6 : 0.35f) * dt), -MaxSpin, MaxSpin);
+            float idle = item.Held ? 0 : item.IdleSpin;
+            item.Spin = Math.Clamp(idle + (item.Spin - idle) * MathF.Exp(-(item.Held ? 6 : 0.35f) * dt), -MaxSpin, MaxSpin);
             if (settings.ObjectRotation) item.Rotation = MathF.IEEERemainder(item.Rotation + item.Spin * dt, MathF.Tau);
             else (item.Rotation, item.Spin) = (item.Rotation * MathF.Exp(-6 * dt), 0);
 
