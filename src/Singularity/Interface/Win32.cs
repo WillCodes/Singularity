@@ -16,7 +16,8 @@ static unsafe class Win32
     public const int GWL_EXSTYLE = -20;
     public const uint WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_TOPMOST = 8, WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x08000000;
     public const uint LWA_COLORKEY = 1, LWA_ALPHA = 2;
-    public const uint GA_ROOT = 2;
+    public const uint GA_ROOT = 2, GW_HWNDPREV = 3, SWP_NOSIZE = 1, SWP_NOMOVE = 2;
+    public const nint HWND_TOPMOST = -1;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14, DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int RGN_OR = 2, RGN_DIFF = 4, NULLREGION = 1;
 

@@ -27,6 +27,20 @@ static class Icons
     public static readonly Vector2[][] StartUp =
         [[new(2, 3), new(18, 3), new(18, 14.5f), new(2, 14.5f), new(2, 3)], [new(6.5f, 17.8f), new(13.5f, 17.8f)], [new(8.2f, 6), new(12.4f, 8.75f), new(8.2f, 11.5f), new(8.2f, 6)]];
 
+    /// <summary>Gas on its way around a hole, seen from above.</summary>
+    public static readonly Vector2[][] DiskSpeed = [Tilted(0, 1, new(2.6f), _ => true), .. Enumerable.Range(0, 3).Select(i => Arm(i / 3f))];
+    /// <summary>A light behind drifting mist.</summary>
+    public static readonly Vector2[][] Haze =
+    [
+        [.. Enumerable.Range(0, 33).Select(i => MathF.PI * i / 32).Select(a => new Vector2(10 - 5 * MathF.Cos(a), 9.2f - 5 * MathF.Sin(a)))],
+        Wave(1, 19, 12), Wave(3.5f, 16.5f, 15.2f), Wave(6.5f, 13.5f, 18.2f),
+    ];
+
+    /// <summary>Spirals outward over four tenths of a turn.</summary>
+    static Vector2[] Arm(float turn) => [.. Enumerable.Range(0, 25).Select(i => i / 24f)
+        .Select(t => new Vector2(10, 10) + float.Lerp(5.2f, 9.4f, t) * new Vector2(MathF.Cos((turn + 0.4f * t) * MathF.Tau), MathF.Sin((turn + 0.4f * t) * MathF.Tau)))];
+    static Vector2[] Wave(float from, float to, float y) => [.. Enumerable.Range(0, 37).Select(i => float.Lerp(from, to, i / 36f)).Select(x => new Vector2(x, y + 0.9f * MathF.Sin((x - 10) * MathF.Tau / 9)))];
+
     /// <summary>Part of an ellipse around the middle, in turns; 0 to 0.5 is the lower half.</summary>
     static Vector2[] Tilted(float from, float to, Vector2 radius, Func<Vector2, bool> shown)
     {

@@ -43,13 +43,15 @@ abstract class FlatControl : Control
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
         SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
-        (_tip, AccessibleName, AccessibleRole, BackColor, TabStop) = (tip ?? (() => name), name, role, Look.Ink, true);
+        (_tip, AccessibleName, AccessibleRole, BackColor, TabStop, Cursor) = (tip ?? (() => name), name, role, Look.Ink, true, Cursors.Default); // Or it would inherit a resize pointer.
     }
 
     Flyout? Owner => FindForm() as Flyout;
     public string Tip() => _tip();
     /// <summary>What the tooltip points at, in the control's coordinates.</summary>
     public virtual Rectangle TipAnchor() => ClientRectangle;
+    /// <summary>False where a press should move the whole flyout instead.</summary>
+    protected virtual bool Reacts(Point p) => true;
     protected virtual AccessibleStates States() => AccessibleStates.None;
     protected virtual string? ValueText() => null;
     protected virtual void Activate() { }
@@ -79,6 +81,7 @@ abstract class FlatControl : Control
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        if (!Reacts(e.Location)) { Owner?.Press(PointToScreen(e.Location), e.Clicks > 1); return; }
         Owner?.OnMouseUsed();
         Focus();
         Held = true;
@@ -163,6 +166,8 @@ sealed class Slider(string name, Action<Graphics, RectangleF, Color> icon, Func<
 
     public override Rectangle TipAnchor() => new((int)HandleX, 0, 1, Height);
 
+    protected override bool Reacts(Point p) => p.X > Left0 - 10 * U;
+
     static int Nearest(float[] stops, float t) => Enumerable.Range(0, stops.Length).MinBy(i => MathF.Abs(stops[i] - t));
     void Choose(int index) { choose(index); Changed(); }
     void DragTo(int x) => Choose(Nearest(stops(), (x - Left0) / Length));
@@ -178,7 +183,7 @@ sealed class Slider(string name, Action<Graphics, RectangleF, Color> icon, Func<
         Choose(Math.Clamp(i + steps, 0, last));
     }
 
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (Held && e.X > Left0 - 10 * U) DragTo(e.X); else Held = false; }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (Held) DragTo(e.X); }
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (Held) DragTo(e.X); }
     protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); if (e.Delta != 0) Step(Math.Sign(e.Delta)); }
     protected override bool IsInputKey(Keys key) => key is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(key);
@@ -219,6 +224,7 @@ sealed class ColorWheel(Func<Hsv> get, Action<Hsv> set) : FlatControl("Light col
 
     protected override string ValueText() => get() is var c ? $"hue {c.H * 360:0} degrees, saturation {c.S * 100:0} percent" : "";
     float Radius => Width / 2f - 8 * U;
+    protected override bool Reacts(Point p) => MathF.Sqrt(MathF.Pow(p.X - Width / 2f, 2) + MathF.Pow(p.Y - Height / 2f, 2)) < Radius + 8 * U;
 
     void DragTo(Point p)
     {

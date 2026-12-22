@@ -188,7 +188,7 @@ sealed class DesktopWatcher : IDisposable
             // With Win+D Windows may raise the desktop instead of minimising the windows. Nothing below it can hide it.
             case "Progman": return false;
             case "WorkerW": return Native.FindWindowExW(hwnd, 0, "SHELLDLL_DefView", null) == 0;
-            case "Shell_TrayWnd" or "Shell_SecondaryTrayWnd": return true;
+            case var name when Taskbar.Is(name): return true;
         }
         // Some programs cut their window to a shape. A box is fine, anything else is in doubt.
         int region = GetWindowRgnBox(hwnd, out var shape);
