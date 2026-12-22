@@ -33,6 +33,10 @@ static unsafe class Win32
     [DllImport(User)] public static extern int GetWindowRgnBox(nint hwnd, out Rect rect);
     [DllImport(User)] public static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
     [DllImport(User)] public static extern nint GetForegroundWindow();
+    [DllImport(User)] public static extern bool GetCursorPos(out System.Drawing.Point position);
+    [DllImport(User)] public static extern nint WindowFromPoint(System.Drawing.Point position);
+    [DllImport(User)] public static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+    [DllImport(User)] public static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport(User)] public static extern nint GetDesktopWindow();
     [DllImport(User, CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint hwnd, char* name, int length);
     [DllImport(User)] public static extern int GetSystemMetricsForDpi(int index, uint dpi);

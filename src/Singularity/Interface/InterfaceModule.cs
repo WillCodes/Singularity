@@ -11,6 +11,7 @@ sealed class InterfaceModule(App app) : IInterfaceModule
     Tray? _tray;
     DesktopWatcher? _watcher;
     SystemListener? _listener;
+    UndoKeys? _keys;
 
     // ----- Main thread
 
@@ -19,6 +20,7 @@ sealed class InterfaceModule(App app) : IInterfaceModule
         _tray = new Tray(app);
         if (app.IsAttached || CheckFolder is not null) _watcher = new DesktopWatcher(app);
         _listener = new SystemListener { ThemeChanged = _tray.Refresh, AwayChanged = away => _watcher?.SetAway(away) };
+        _keys = new UndoKeys(app);
         app.DisplaysChanged += OnDisplaysChanged;
         if (CheckFolder is not null) app.PostToMain(() => Flyout.SaveImages(app, CheckFolder));
     }
@@ -26,6 +28,7 @@ sealed class InterfaceModule(App app) : IInterfaceModule
     public void StopMainThread()
     {
         app.DisplaysChanged -= OnDisplaysChanged;
+        _keys?.Dispose();
         _listener?.Dispose();
         _watcher?.Dispose();
         _tray?.Dispose();

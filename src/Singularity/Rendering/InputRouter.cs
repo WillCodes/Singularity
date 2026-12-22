@@ -23,6 +23,7 @@ sealed class InputRouter(App app)
         }
         while (app.Commands.TryDequeue(out var command))
         {
+            if (command is Command.Undo or Command.Redo) { Step(command); continue; }
             foreach (var scene in app.Scenes)
             {
                 if (command == Command.ClearAll) scene.Objects.ClearAll();
@@ -30,6 +31,19 @@ sealed class InputRouter(App app)
                 scene.Wake();
             }
         }
+    }
+
+    /// <summary>Displays share one order of strokes. A new stroke on any of them makes redoing impossible, as everywhere.</summary>
+    void Step(Command command)
+    {
+        long last = app.Scenes.Select(s => s.Objects.LastStroke).DefaultIfEmpty().Max();
+        if (command == Command.Undo)
+        {
+            if (last > 0) Change(app.Scenes.First(s => s.Objects.LastStroke == last), o => o.UndoStroke());
+        }
+        else if (app.Scenes.Where(s => s.Objects.NextStroke > last).MinBy(s => s.Objects.NextStroke) is { } next) Change(next, o => o.RedoStroke());
+
+        static void Change(Scene scene, Action<IObjectLayer> change) { change(scene.Objects); scene.Wake(); }
     }
 
     Scene? Find(string display) => app.Scenes.FirstOrDefault(s => s.Id == display);

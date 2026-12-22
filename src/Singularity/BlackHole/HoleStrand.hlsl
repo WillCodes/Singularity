@@ -1,0 +1,66 @@
+// Strands of gas that tear off the disks and fly into space: ribbons that follow a path in three dimensions, bent by the hole like
+// all other light. They are not traced but use the formula for weak bending, which is close enough this far out.
+#include "HoleFrame.hlsl"
+
+static const float StrandPeriod = 4096, Tau = 6.2831853;
+static const int Joints = 28; // Pieces of a ribbon.
+
+float4 Random(uint a, uint b, uint c)
+{
+    uint h = a * 73856093u ^ b * 19349663u ^ c * 83492791u;
+    uint4 v = uint4(h, h + 0x9e3779b9u, h + 0x3c6ef372u, h + 0xdaa66d2bu);
+    v = (v ^ v >> 16) * 0x45d9f3bu; v = (v ^ v >> 16) * 0x45d9f3bu; v ^= v >> 16;
+    return v / 4294967296.0;
+}
+
+// Where a strand is s seconds after it left, in picture heights from the centre of its hole. gas: place in the plane of the disk.
+float2 Path(float s, float4 b, float4 c, float size, out float3 gas)
+{
+    float r0 = lerp(5, 14, sqrt(b.y)), r = r0 + 0.2 * s + 0.5 * lerp(0.08, 0.62, b.w) * (0.45 + Wild) * s * s;
+    // It keeps the direction of its orbit at first and turns ever more slowly the further out it is.
+    float turn = Tau * b.z + 1.25 * pow(3 / r0, 1.5) * s / (1 + 0.13 * s) + 0.02 * s * sin(0.9 * s + Tau * c.y);
+    float lift = (c.x * 2 - 1) * lerp(0.05, 0.3, c.z) * (0.35 + Wild) * s * s + 0.07 * s * sin(1.1 * s + Tau * c.w);
+    float2 q = r * float2(cos(turn), sin(turn));
+    gas = float3(q, r);
+    float3 n = float3(-Tilt.y * Tilt.z, Tilt.x * Tilt.z, Tilt.w), U = float3(Tilt.x, Tilt.y, 0), V = cross(n, U);
+    float3 at = U * q.x + V * q.y + n * lift;
+    float b0 = length(at.xy), depth = max(0, -at.z);
+    at.xy *= (b0 + sqrt(b0 * b0 + 8 * depth)) / (2 * max(b0, 1e-3));
+    return at.xy * float2(1, -1) * size * Unit;
+}
+
+void VSStrand(uint id : SV_VertexID, uint number : SV_InstanceID, out float4 position : SV_Position, out float4 along : TEXCOORD0, out nointerpolation float2 seed : SEED)
+{
+    uint strand = number / HoleCount;
+    float4 hole = Holes[number % HoleCount], a = Random(strand, uint(hole.w), 0);
+    // Each one lives for a whole fraction of StrandPeriod, 5 to 11 seconds, and then starts again somewhere else.
+    float lives = floor(lerp(370, 800, a.x)), life = StrandTime * lives + a.y, age = frac(life);
+    uint turn = uint(fmod(floor(life), lives));
+    float4 b = Random(strand, uint(hole.w), 2 * turn + 1), c = Random(strand, uint(hole.w), 2 * turn + 2);
+
+    float u = float(id / 2) / Joints, side = id % 2 ? 1 : -1, now = age * StrandPeriod / lives, span = lerp(1.6, 5, b.x);
+    float s = max(0, now - (1 - u) * span);
+    float3 gas, unused;
+    float2 at = Path(s, b, c, hole.z, gas), ahead = Path(s + 0.03, b, c, hole.z, unused) - at;
+    float2 across = normalize(float2(-ahead.y, ahead.x) + 1e-7);
+    // Never wide for its length, or one that has just left, or flies towards the viewer, would be a blob.
+    float reach = distance(Path(now, b, c, hole.z, unused), Path(max(0, now - span), b, c, hole.z, unused));
+    float width = min(lerp(0.05, 0.42, a.z * a.z * a.z) * (1 + 0.12 * s) * hole.z * Unit, 0.07 * reach) * (0.35 + 0.65 * sin(3.1416 * saturate(0.1 + 0.8 * u)));
+    width = max(width, 0.0011);
+    float2 p = hole.xy + at + across * side * width;
+    position = float4(p.x / Aspect * 2 - 1, 1 - p.y * 2, 0, 1);
+
+    float fade = smoothstep(0.02, 0.3, age) * pow(1 - age, 1.3) * hole.z * saturate(240 * Wild - strand); // 240: Strands in HoleLayer.cs.
+    along = float4(u, side, fade * lerp(0.5, 1.9, c.w * c.w) * pow(7 / gas.z, 0.6) * (1 - 0.4 * gas.x / gas.z), span * (0.5 + a.z));
+    seed = b.xz;
+}
+
+float4 PSStrand(float4 position : SV_Position, float4 along : TEXCOORD0, nointerpolation float2 seed : SEED) : SV_Target
+{
+    // The same threads as in the disk, so a strand is a frayed bundle and not a line.
+    float2 gas = Smoke.Sample(Tiled, float2(along.x * along.w * 0.035, along.y * 0.03) + seed);
+    float v = along.y * 1.25 + (gas.y - 0.5) * 1.5;
+    float body = exp(-3.2 * v * v) * smoothstep(1, 0.7, abs(along.y)) * smoothstep(0, 0.6, along.x) * smoothstep(1, 0.6, along.x);
+    float heat = along.z * (0.25 + 2.4 * gas.x * gas.x);
+    return float4(Ramp(heat) * body * (0.2 + 1.3 * gas.x) * Power, 0);
+}

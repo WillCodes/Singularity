@@ -20,14 +20,15 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     const float Cell = 40, Pad = 5, GripWidth = 13, RowHeight = Cell + 2 * Pad, Gap = 6, Margin = 10, IconSize = 20, IconLine = 1.5f, Corner = 10, HandleRadius = 26;
     const float Faint = 0.4f, NearDistance = 110, TipDelay = 0.5f, DragThreshold = 5, Slide = 8;
     static readonly Item[] BarItems = [new(Act.Hand), new(Act.Draw), new(Act.Holes), new(Act.Clear)], DrawItems = [new(Act.Eraser), new(Act.Color), new(Act.Thickness), new(Act.Release)];
+    static readonly float ColumnHeight = DrawItems.Length * Cell + 2 * Pad;
     static readonly string[] ColorNames = ["White", "Red", "Orange", "Green", "Blue"], ThicknessNames = ["Thin", "Medium", "Thick"];
 
     /// <summary>Size of everything here: the DPI scale, or less on a small display.</summary>
     float _s = 1;
-    /// <summary>From the inside out: the bar, the draw bar, and the pop-out for colour or thickness. The pill belongs to placement mode.</summary>
+    /// <summary>From the inside out: the bar, the column of the pen, and the row for colour or thickness beside it. The pill belongs to placement mode.</summary>
     Panel _bar = Panel.None, _draw = Panel.None, _pop = Panel.None, _pill = Panel.None;
-    /// <summary>The bars open above the main bar instead of below it.</summary>
-    bool _up;
+    /// <summary>The column opens above the bar instead of below it, and the row to the left of the column instead of to the right.</summary>
+    bool _up, _left;
     /// <summary>Which pop-out is open.</summary>
     Act _open;
     readonly Dictionary<string, IDWriteTextLayout> _texts = [];
@@ -71,8 +72,8 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         EndMove(false);
         var area = scene.WorkArea;
         float dpi = scene.DpiScale, widest = (ToolState.Colors.Count + 1) * Cell + 2 * Pad;
-        // In the middle of the display there must be room for two more rows on one side.
-        _s = Math.Clamp(Math.Min((area.Width - 2 * Margin * dpi) / widest, (area.Height - 2 * Margin * dpi) / (5 * RowHeight + 4 * Gap)), 0.1f, dpi);
+        // In the middle of the display there must be room for the column on one side, and beside that for the longest row.
+        _s = Math.Clamp(Math.Min((area.Width - 2 * Margin * dpi) / (2 * (widest + Gap) + RowHeight), (area.Height - 2 * Margin * dpi) / (2 * (ColumnHeight + Gap) + RowHeight)), 0.1f, dpi);
         LayoutBars(app.Settings.Current.ToolbarPlaceFor(scene.Id));
         var dwrite = module.Painter!.Gpu.DWrite;
         _iconFont = dwrite.CreateTextFormat(Icons.FontName, IconSize * _s);
@@ -95,9 +96,13 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
 
         var area = scene.WorkArea;
         float above = bar.Y - area.Y, below = area.Y + area.Height - bar.Y - h;
-        bool up = below < 2 * (RowHeight + Gap) * _s && above > below;
+        bool up = below < (ColumnHeight + Gap + Margin) * _s && above > below;
         if (up != _up) (_up, _drawFade, _popFade) = (up, 0, 0); // Opens again on the other side.
-        _draw = Outwards(_bar, Act.Draw, DrawItems);
+        var pen = _bar.Buttons.First(b => b.Item.Act == Act.Draw).Rect;
+        float width = RowHeight * _s, height = ColumnHeight * _s;
+        (from, room) = BarRoom(width, height);
+        float x = MathF.Round(Math.Clamp(pen.X + (pen.Width - width) / 2, from.X, from.X + room.X)), y = up ? bar.Y - Gap * _s - height : bar.Y + h + Gap * _s;
+        _draw = new(new(x, y, width, height), [.. DrawItems.Select((item, i) => new Button(item, Square(x + Pad * _s, y + (Pad + i * Cell) * _s)))]);
         Open(_open);
     }
 
@@ -109,20 +114,17 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         return (new(area.X + m, area.Y + m), Vector2.Max(Vector2.Zero, new(area.Width - 2 * m - width, area.Height - 2 * m - height)));
     }
 
-    /// <summary>The next row on the side with room, centred on the button that opens it and shifted to stay on the display.</summary>
-    Panel Outwards(Panel inner, Act opener, Item[] items)
-    {
-        var button = inner.Buttons.First(b => b.Item.Act == opener).Rect;
-        float w = (items.Length * Cell + 2 * Pad) * _s, h = RowHeight * _s;
-        var (from, room) = BarRoom(w, h);
-        return Row(new(MathF.Round(Math.Clamp(button.X + (button.Width - w) / 2, from.X, from.X + room.X)), _up ? inner.Bounds.Y - Gap * _s - h : inner.Bounds.Y + (RowHeight + Gap) * _s, w, h), items);
-    }
-
     void Open(Act act)
     {
         _open = act;
         if (act == Act.None) return; // The old one stays for the fade.
-        _pop = Outwards(_draw, act, act == Act.Color ? [.. ToolState.Colors.Select((_, i) => new Item(Act.PickColor, i))] : [.. ToolState.Thicknesses.Select((_, i) => new Item(Act.PickThickness, i))]);
+        Item[] items = act == Act.Color ? [.. ToolState.Colors.Select((_, i) => new Item(Act.PickColor, i))] : [.. ToolState.Thicknesses.Select((_, i) => new Item(Act.PickThickness, i))];
+        // Beside the button that opens it: to the right if there is room, otherwise to the left.
+        var button = _draw.Buttons.First(b => b.Item.Act == act).Rect;
+        var area = scene.WorkArea;
+        float w = (items.Length * Cell + 2 * Pad) * _s, right = _draw.Bounds.X + _draw.Bounds.Width + Gap * _s;
+        _left = right + w > area.X + area.Width - Margin * _s;
+        _pop = Row(new(MathF.Round(_left ? _draw.Bounds.X - Gap * _s - w : right), button.Y - Pad * _s, w, RowHeight * _s), items);
     }
 
     /// <summary>Bin, reset and done. They stay where they are until a handle or the bar gets in the way, then take the free place nearest to the bottom middle.</summary>
@@ -389,7 +391,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     {
         Act.Grip => "Drag to move the toolbar",
         Act.Hand => "Drag and throw objects",
-        Act.Draw => "Draw",
+        Act.Draw => "Draw (Ctrl+Z undoes, Ctrl+Y redoes)",
         Act.Eraser => "Eraser",
         Act.Color => "Pen colour",
         Act.Thickness => "Thickness",
@@ -419,9 +421,9 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
                 DrawHandle(paint, FreeSpot(p, -1), false, Icons.Add, 0.55f);
             DrawPanel(paint, _pill, _pillFade);
         }
-        // Each row slides out from under the one before.
-        if (_popFade > 0) DrawPanel(paint, _pop, _popFade * _drawFade, _popFade);
-        if (_drawFade > 0) DrawPanel(paint, _draw, _drawFade * _barFade, _drawFade);
+        // Each part slides out from under the one before.
+        if (_popFade > 0) DrawPanel(paint, _pop, _popFade * _drawFade, new Vector2(_left ? Slide : -Slide, 0) * (1 - _popFade));
+        if (_drawFade > 0) DrawPanel(paint, _draw, _drawFade * _barFade, new Vector2(0, _up ? Slide : -Slide) * (1 - _drawFade));
         if (_barFade > 0) DrawPanel(paint, _bar, _barFade);
         if (_tipFade > 0) DrawTip(paint);
     }
@@ -436,11 +438,11 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         DrawGlyph(paint, icon, center, opacity);
     }
 
-    void DrawPanel(Painter paint, Panel panel, float opacity, float open = 1)
+    void DrawPanel(Painter paint, Panel panel, float opacity, Vector2 shift = default)
     {
         var d2d = paint.Gpu.D2D;
         var before = d2d.Transform;
-        d2d.Transform = Matrix3x2.CreateTranslation(0, (_up ? Slide : -Slide) * (1 - open) * _s) * before;
+        d2d.Transform = Matrix3x2.CreateTranslation(shift * _s) * before;
         paint.Plate(panel.Bounds, Corner * _s, Math.Max(1, _s), opacity);
         foreach (var (item, rect) in panel.Buttons)
         {
@@ -496,7 +498,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         paint.Text(TextLayout(glyph, _iconFont!, box), center - new Vector2(box / 2), alpha);
     }
 
-    /// <summary>Above or below its row, beyond every open bar and always inside the work area.</summary>
+    /// <summary>Above or below its row, or beside its column, beyond every open bar and always inside the work area.</summary>
     void DrawTip(Painter paint)
     {
         var open = Panels().ToList();
@@ -508,9 +510,16 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
         var area = scene.WorkArea;
         float x = Math.Clamp(button.X + (button.Width - size.X) / 2, area.X, Math.Max(area.X, area.X + area.Width - size.X));
         float above = Beyond(true), below = Beyond(false);
+        if (panel == _draw)
+        {
+            float y = MathF.Round(button.Y + (button.Height - size.Y) / 2), right = _draw.Bounds.X + _draw.Bounds.Width + gap, left = _draw.Bounds.X - gap - size.X;
+            bool Fits(float x) => x >= area.X && x + size.X <= area.X + area.Width && !open.Any(p => Overlap(p.Bounds, new(x, y, size.X, size.Y)));
+            Show(new(MathF.Round(Fits(right) || !Fits(left) ? right : left), y));
+            return;
+        }
         // The nearer side, unless it leaves the display.
         bool up = above >= area.Y && (below + size.Y > area.Y + area.Height || panel.Bounds.Y - above <= below - panel.Bounds.Y);
-        var at = new Vector2(x, up ? above : below);
+        Show(new(MathF.Round(x), MathF.Round(up ? above : below)));
 
         float Beyond(bool up)
         {
@@ -522,9 +531,11 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
                 from = next.Bounds;
             }
         }
-        at = new(MathF.Round(at.X), MathF.Round(at.Y));
-        paint.Plate(new(at.X, at.Y, size.X, size.Y), 6 * s, Math.Max(1, s), _tipFade, 0.8f);
-        paint.Text(layout, at + new Vector2(9, 5) * s, _tipFade);
+        void Show(Vector2 at)
+        {
+            paint.Plate(new(at.X, at.Y, size.X, size.Y), 6 * s, Math.Max(1, s), _tipFade, 0.8f);
+            paint.Text(layout, at + new Vector2(9, 5) * s, _tipFade);
+        }
     }
 
     IDWriteTextLayout TextLayout(string text, IDWriteTextFormat format, float box) =>

@@ -20,6 +20,21 @@ sealed class Canvas(int width, int height)
     float _radius;
     uint _brush;
 
+    // Undo: every stroke keeps the squares it touched as they were before. Undoing swaps them with the picture, after which they
+    // hold what redoing needs.
+    const int Side = 64, MostBytes = 64 << 20;
+    sealed record Stroke(long Number, Dictionary<int, uint[]> Squares);
+    readonly List<Stroke> _done = [], _undone = [];
+    Dictionary<int, uint[]> _before = [];
+    int _bytes;
+    bool _touched, _forgotten;
+
+    /// <summary>Number of the last stroke that can be undone, and of the next one that can be redone; 0 if there is none.</summary>
+    public long Last => _done.Count > 0 ? _done[^1].Number : 0;
+    public long Next => _undone.Count > 0 ? _undone[^1].Number : 0;
+    /// <summary>Every stroke was undone.</summary>
+    public bool IsBlank => _done.Count == 0 && !_forgotten && !Drawing;
+
     public int Width => width;
     public int Height => height;
     public bool Drawing { get; private set; }
@@ -50,13 +65,70 @@ sealed class Canvas(int width, int height)
         (_middle, _last) = (end, p);
     }
 
-    public void End()
+    /// <param name="number">Larger than that of any stroke before, on all displays.</param>
+    public void End(long number)
     {
         if (!Drawing) return;
         Line(_middle, _last);
         Drawing = false;
         for (int y = _stroke.Top; y < _stroke.Bottom; y++) Array.Clear(_coverage, y * width + _stroke.X, _stroke.Width);
         _stroke = default;
+        if (_touched)
+        {
+            foreach (var stroke in _undone) _bytes -= SizeOf(stroke);
+            _undone.Clear();
+            _done.Add(new(number, _before));
+            _bytes += SizeOf(_done[^1]);
+            while (_bytes > MostBytes && _done.Count > 1)
+            {
+                _bytes -= SizeOf(_done[0]);
+                _done.RemoveAt(0);
+                _forgotten = true;
+            }
+        }
+        (_before, _touched) = ([], false);
+    }
+
+    static int SizeOf(Stroke stroke) => stroke.Squares.Count * Side * Side * 4;
+
+    public void Undo() => Swap(_done, _undone);
+    public void Redo() => Swap(_undone, _done);
+
+    void Swap(List<Stroke> from, List<Stroke> to)
+    {
+        if (Drawing || from.Count == 0) return;
+        var stroke = from[^1];
+        from.RemoveAt(from.Count - 1);
+        to.Add(stroke);
+        foreach (var (index, pixels) in stroke.Squares)
+        {
+            var area = Square(index);
+            for (int y = 0; y < area.Height; y++)
+            {
+                Span<uint> kept = pixels.AsSpan(y * Side, area.Width), shown = _pixels.AsSpan((area.Y + y) * width + area.X, area.Width);
+                for (int x = 0; x < kept.Length; x++) (kept[x], shown[x]) = (shown[x], kept[x]);
+            }
+            _changed = Join(_changed, area);
+            _inked = Join(_inked, area);
+        }
+    }
+
+    int Columns => (width + Side - 1) / Side;
+    Area Square(int index) => Area.Intersect(new(0, 0, width, height), new(index % Columns * Side, index / Columns * Side, Side, Side));
+
+    void Keep(Area area)
+    {
+        for (int row = area.Top / Side; row <= (area.Bottom - 1) / Side; row++)
+        {
+            for (int column = area.Left / Side; column <= (area.Right - 1) / Side; column++)
+            {
+                int index = row * Columns + column;
+                if (_before.ContainsKey(index)) continue;
+                var (square, pixels) = (Square(index), new uint[Side * Side]);
+                for (int y = 0; y < square.Height; y++) _pixels.AsSpan((square.Y + y) * width + square.X, square.Width).CopyTo(pixels.AsSpan(y * Side));
+                _before[index] = pixels;
+            }
+        }
     }
 
     /// <summary>In short pieces, because each one visits its whole bounding box.</summary>
@@ -72,6 +144,7 @@ sealed class Canvas(int width, int height)
         var high = Vector2.Max(a, b) + new Vector2(_radius + 1);
         var area = Area.Intersect(new(0, 0, width, height), Area.FromLTRB((int)MathF.Floor(low.X), (int)MathF.Floor(low.Y), (int)MathF.Ceiling(high.X), (int)MathF.Ceiling(high.Y)));
         if (area.IsEmpty) return;
+        Keep(area);
         var along = b - a;
         float scale = 1 / MathF.Max(1e-6f, along.LengthSquared());
         for (int y = area.Top; y < area.Bottom; y++)
@@ -83,7 +156,9 @@ sealed class Canvas(int width, int height)
                 int now = (int)(Math.Clamp(_radius + 0.5f - distance, 0, 1) * 255), i = y * width + x, before = _coverage[i];
                 if (now <= before) continue;
                 _coverage[i] = (byte)now;
-                _pixels[i] = Mix(_pixels[i], _brush, (uint)(((now - before) << 8) / (255 - before))); // Takes the total from 'before' to 'now'.
+                uint mixed = Mix(_pixels[i], _brush, (uint)(((now - before) << 8) / (255 - before))); // Takes the total from 'before' to 'now'.
+                _touched |= mixed != _pixels[i]; // Erasing where nothing is leaves nothing to undo.
+                _pixels[i] = mixed;
             }
         }
         _inked = Join(_inked, area);

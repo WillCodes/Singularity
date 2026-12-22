@@ -123,6 +123,11 @@ public interface IObjectLayer : ILayer
     void ReleaseDrawing();
     /// <summary>Remove all objects and strokes.</summary>
     void ClearAll();
+    /// <summary>Number of the last stroke that can be undone, and of the next one that can be redone; 0 if there is none. They count through all displays.</summary>
+    long LastStroke { get; }
+    long NextStroke { get; }
+    void UndoStroke();
+    void RedoStroke();
     /// <summary>For the toolbar, which dims commands that have nothing to act on.</summary>
     bool HasStrokes { get; }
     bool HasObjects { get; }
@@ -193,6 +198,7 @@ public sealed class Scene
     int _work = 1, _redraw;
     Vector2 _cursorStart, _cursorNow;
     bool _cursorInside;
+    readonly List<Shock> _shocks = [];
 
     internal Scene(App app, WallpaperWindow window)
     {
@@ -218,6 +224,8 @@ public sealed class Scene
     public const float PixelBudget = 5_000_000;
 
     public HoleList Holes { get; }
+    /// <summary>The waves that run outwards from holes that have just swallowed something.</summary>
+    public IReadOnlyList<Shock> Shocks => _shocks;
     public Cursor Cursor { get; private set; }
     /// <summary>Being drawn, that is not covered or PauseWhenHidden is off.</summary>
     public bool Visible { get; internal set; }
@@ -243,7 +251,23 @@ public sealed class Scene
     /// <summary>Only the picture needs refreshing: runs one more frame if visible. Any thread.</summary>
     public void RequestRedraw() { Interlocked.Exchange(ref _redraw, 1); App.Signal(); }
 
+    /// <summary>
+    /// For the object layer: a hole at this place has consumed an object. What follows within a moment shares the wave, so that
+    /// a pile of objects makes the picture pulse gently and never flicker.
+    /// </summary>
+    /// <param name="strength">Around 1.</param>
+    public void Swallow(Vector2 center, float strength)
+    {
+        if (_shocks.Count >= Shock.Max || _shocks.Exists(s => s.Age < 0.4f && Vector2.Distance(s.Center, center) < 4)) return;
+        _shocks.Add(new(center, strength));
+    }
+
     // Used by the frame loop and router only.
+    internal void AdvanceShocks(float dt)
+    {
+        foreach (var shock in _shocks) shock.Age += dt;
+        _shocks.RemoveAll(s => s.Age >= Shock.Life);
+    }
     internal double Time { get; set; }
     internal bool Wants(bool animate) => Volatile.Read(ref _work) != 0 || Visible && (animate || Volatile.Read(ref _redraw) != 0);
     internal void ClearRequests() { Interlocked.Exchange(ref _work, 0); Interlocked.Exchange(ref _redraw, 0); }
@@ -258,6 +282,16 @@ public sealed class Scene
         Cursor = new(_cursorNow, _cursorInside ? _cursorStart : _cursorNow, _cursorInside ? (_cursorNow - _cursorStart) / seconds : default, _cursorInside);
         _cursorStart = _cursorNow;
     }
+}
+
+/// <summary>See <see cref="Scene.Swallow"/>. Age is in simulated seconds.</summary>
+public sealed class Shock(Vector2 center, float strength)
+{
+    public const int Max = 6;
+    public const float Life = 1.5f;
+    public Vector2 Center => center;
+    public float Strength => strength;
+    public float Age { get; internal set; }
 }
 
 /// <summary>Where the pointer is on a scene. When Inside is false (over another window or display) Position is the last known one and Velocity is 0.</summary>
@@ -349,15 +383,17 @@ public sealed class ToolState(App app)
     volatile Tool _active;
     volatile int _color, _thickness = 1;
 
-    public Tool Active { get => _active; set { _active = value; app.Wake(); } }
+    public Tool Active { get => _active; set { _active = value; app.Wake(); Changed?.Invoke(); } }
+    /// <summary>Active was set. Raised on the thread that did it.</summary>
+    public event Action? Changed;
     /// <summary>Index into <see cref="Colors"/>.</summary>
     public int Color { get => _color; set { _color = Math.Clamp(value, 0, Colors.Count - 1); app.Wake(); } }
     /// <summary>Index into <see cref="Thicknesses"/>.</summary>
     public int Thickness { get => _thickness; set { _thickness = Math.Clamp(value, 0, Thicknesses.Count - 1); app.Wake(); } }
 }
 
-/// <summary>Goes to the object layers of all displays. Pause, quit and the hole commands are members of App and HoleList.</summary>
-public enum Command { ReleaseDrawing, ClearAll }
+/// <summary>Goes to the object layers of all displays; Undo and Redo to the one whose stroke is next. Pause, quit and the hole commands are members of App and HoleList.</summary>
+public enum Command { ReleaseDrawing, ClearAll, Undo, Redo }
 
 /// <summary>Mouse pointer shape over the wallpaper.</summary>
 public enum Pointer { Arrow, Hand, Cross, Move }

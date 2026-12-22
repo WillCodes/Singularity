@@ -246,6 +246,7 @@ sealed class FrameLoop(App app, IHoleModule holes, IObjectModule objects, IInter
         Announce(r);
         scene.AdvanceCursor(real);
         scene.Time += dt;
+        scene.AdvanceShocks(dt);
         var settings = app.Settings.Current;
         var frame = new Frame
         {

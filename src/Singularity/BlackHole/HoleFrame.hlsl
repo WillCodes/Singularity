@@ -17,8 +17,17 @@ cbuffer Frame : register(b0)
     float Aspect;        // Width / height of the picture.
     float Haze;
     float GlowPower;     // Of the finest level of the glow; the others are weighted while they are added up.
-    float Chaos;    // 0 = smooth bands, 1 = torn gas.
-    float3 Unused;
+    float Chaos;         // 0 = smooth bands, 1 = torn gas.
+    float Wild;          // 0 to 1: how much of it leaves the shape of the disk.
+    float StrandTime;    // 0 to 1 over StrandPeriod seconds of the gas, then again from 0 without a jump.
+    int HoleCount;
+    float2 Drift;        // Of the noise that frays the picture.
+    int ShockCount;
+    float Unit;          // rs in picture heights, like all lengths below.
+    float4 Tilt;         // As in HoleBake.hlsl.
+    float4 Holes[12];    // Centre x, y; size (1, or less if it is being swallowed by another); Id.
+    float4 Front[6];     // Shock waves: centre x, y; radius; width.
+    float4 Impact[6];    // Their strength; the flash of the impact; radius of the shadow; a random number.
 };
 
 Texture2DArray<float2> Position : register(t0);
@@ -30,6 +39,7 @@ Texture2D<float3> Glow : register(t5);
 Texture2D<float4> Wake : register(t6);   // Displacement of the picture in heights, glow.
 StructuredBuffer<BakeTile> Tiles : register(t7);
 Texture2D<float2> Smoke : register(t8);  // See PSTorn.
+Texture2D<float3> Loose : register(t9);  // Strands that have left the disk; unbound, and so 0, if there are none.
 SamplerState Linear : register(s0);      // Clamps.
 SamplerState Tiled : register(s1);       // Anisotropic, repeats.
 SamplerState Bordered : register(s2);    // Black outside.
@@ -78,7 +88,7 @@ float2 Turbulent(float2 d, float r, float2 width, float seed, float2 stir)
         // Clouds that drift across bend the threads a little differently at every moment.
         float2 drift = float2(Smoke.SampleGrad(Tiled, uv + float2(0.004, 0.017) * Torn[i].x, orbital, radial).y,
                               Smoke.SampleGrad(Tiled, uv + float2(0.37, 0.61 - 0.021 * Torn[i].x), orbital, radial).y) - 0.5;
-        uv += drift * float2(0.02, 0.09);
+        uv += drift * float2(0.02, 0.09) * (1 + 1.4 * Wild);
         float2 coarse = Smoke.SampleGrad(Tiled, uv, orbital, radial), fine = Smoke.SampleGrad(Tiled, uv * float2(3, 2.6) + 0.29, orbital * 3, radial * float2(3, 2.6));
         sum += Torn[i].y * (lerp(coarse, fine, float2(0.38, 0.25)) - mean);
     }
@@ -146,7 +156,9 @@ float4 PSDiskWake(float4 position : SV_Position, nointerpolation int2 shift : SH
 float3 PSFirst(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float2 q = (uv - Region.xy) / Region.zw, d = abs(float2(ddx(q.x), ddy(q.y))) / 4;
-    return min(20, (Source.Sample(Bordered, q + d) + Source.Sample(Bordered, q - d) + Source.Sample(Bordered, q + d * float2(1, -1)) + Source.Sample(Bordered, q - d * float2(1, -1))).rgb / 4);
+    float3 sum = (Source.Sample(Bordered, q + d) + Source.Sample(Bordered, q - d) + Source.Sample(Bordered, q + d * float2(1, -1)) + Source.Sample(Bordered, q - d * float2(1, -1))).rgb / 4;
+    [branch] if (Wild > 0) sum += Loose.SampleLevel(Bordered, uv, 0);
+    return min(20, sum);
 }
 
 float3 PSDown(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
@@ -167,13 +179,54 @@ float3 PSUp(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
 // ----- Final picture
 
+// Pushes the outer gas about, the more the further out it is, so that it leaves the clean outline of the disk. Shadow and photon
+// ring stay as they are.
+float2 Fray(float2 p)
+{
+    float near = 1e9, size = 1;
+    for (int i = 0; i < HoleCount; i++)
+    {
+        float d = distance(p, Holes[i].xy) / (Unit * Holes[i].z);
+        if (d < near) { near = d; size = Holes[i].z; }
+    }
+    float2 q = p / Unit / float2(44, 12); // The noise is made for a disk: a turn is about 4 times as long as the radius is wide.
+    float2 broad = float2(Smoke.SampleLevel(Tiled, q * 0.5 + Drift, 5).y, Smoke.SampleLevel(Tiled, q * 0.5 + float2(0.43, 0.71) - Drift.yx, 5).y) - 0.5;
+    float2 fine = float2(Smoke.SampleLevel(Tiled, q * 1.5 - Drift, 5).y, Smoke.SampleLevel(Tiled, q * 1.5 + float2(0.17, 0.37) + Drift.yx, 5).y) - 0.5;
+    return (broad * float2(3.4, 4.6) + fine * float2(1.2, 1.3)) * smoothstep(3.4, 11, near) * size * Unit * Wild;
+}
+
+// Shock waves at a point: moves it for the refraction, and returns the light of the front and of the impact.
+float2 Shocks(float2 p, inout float2 uv)
+{
+    float2 light = 0;
+    for (int i = 0; i < ShockCount; i++)
+    {
+        float2 d = p - Front[i].xy;
+        float r = length(d), x = (r - Front[i].z) / Front[i].w;
+        float ring = exp(-x * x), rim = exp(-x * x * (x > 0 ? 90 : 30)), behind = x < 0 ? exp(1.6 * x) : rim; // Sharp outside, a long glow inside.
+        // Uneven around the circle, or it would look like a drawn one.
+        float angle = atan2(d.y, d.x) / 6.2831853 + Impact[i].w;
+        float broad = Smoke.SampleLevel(Tiled, float2(angle, Impact[i].w), 6).y, fine = Smoke.SampleLevel(Tiled, float2(angle * 3, 0.10 * r / Impact[i].z), 2).x;
+        light.x += Impact[i].x * (1.5 * rim + 0.42 * behind * (0.4 + 1.8 * fine)) * lerp(0.25, 1.75, smoothstep(0.32, 0.68, broad));
+        float edge = (r - Impact[i].z) / (0.55 * Impact[i].z);
+        light.y += Impact[i].y * exp(-edge * edge);
+        uv -= d / max(r, 1e-5) * x * ring * Front[i].w * 0.9 * saturate(Impact[i].x) * float2(1 / Aspect, 1);
+    }
+    return light;
+}
+
 float3 Composite(float2 pixel, float2 uv, bool stirred)
 {
     float3 wake = stirred ? Wake.SampleLevel(Linear, uv, 0).xyz : 0;
     // The haze reaches far into empty space, where moving the mouse should change nothing.
     if (stirred) wake *= lerp(1, smoothstep(0.03, 0.25, dot(Glow.SampleLevel(Linear, uv, 0), float3(0.2126, 0.7152, 0.0722)) * GlowPower), Haze);
     uv += wake.xy * float2(1 / Aspect, 1);
-    float4 disk = Source.SampleLevel(Bordered, (uv - Region.xy) / Region.zw, 0);
+    float2 shock = 0;
+    [branch] if (ShockCount > 0) shock = Shocks(uv * float2(Aspect, 1), uv);
+    float2 frayed = uv;
+    [branch] if (Wild > 0) frayed += Fray(uv * float2(Aspect, 1)) * float2(1 / Aspect, 1);
+    float4 disk = Source.SampleLevel(Bordered, (frayed - Region.xy) / Region.zw, 0);
+    [branch] if (Wild > 0) disk.rgb += Loose.SampleLevel(Bordered, uv, 0);
     float3 glow = Glow.SampleLevel(Linear, uv, 0) * GlowPower * lerp(Light, 1, 0.4);
     // Haze is light scattered many times: it loses the deep shades of the gas, and is white where it is strongest.
     float strength = dot(glow, float3(0.2126, 0.7152, 0.0722));
@@ -181,6 +234,12 @@ float3 Composite(float2 pixel, float2 uv, bool stirred)
     glow = lerp(glow, tone * strength / dot(tone, float3(0.2126, 0.7152, 0.0722)) / (1 + 0.25 * strength), Haze * 0.9);
     float3 color = disk.rgb * (1 + 0.5 * wake.z);
     color += glow * lerp(1, lerp(0.3, 0.12, Haze), disk.a) * (1 + wake.z); // Little of the glow lies in front of the shadow.
+    [branch] if (ShockCount > 0)
+    {
+        // The gas flares up where the wave passes; in empty space only the wave itself glows.
+        color *= 1 + 3.2 * shock.x + 2.6 * shock.y;
+        color += lerp(Light, 1, 0.12 + 0.3 * saturate(shock.x - 0.5)) * Power * (0.24 * shock.x + 0.35 * shock.y) * (1 - 0.9 * disk.a);
+    }
     // Filmic curve, then sRGB, then noise of one 8-bit step against banding.
     color = saturate(color * (2.51 * color + 0.03) / (color * (2.43 * color + 0.59) + 0.14));
     color = color <= 0.0031308 ? color * 12.92 : 1.055 * pow(color, 1 / 2.4) - 0.055;

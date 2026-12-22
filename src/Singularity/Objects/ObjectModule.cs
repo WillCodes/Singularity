@@ -24,6 +24,8 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
     /// <summary>Follow the real holes with a slight delay, so that objects glide when one is moved or reset. Empty while there are no objects.</summary>
     readonly List<(int Id, Vector2 Center)> _holes = [];
     Canvas? _canvas;
+    /// <summary>Counts the strokes of all displays, which share one order of undoing. Render thread.</summary>
+    static long _strokes;
     Grab? _grab;
     Vector2 _pointer;
     (float Width, float Height, float Dpi) _surface;
@@ -79,7 +81,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         if (_canvas is { Drawing: true } canvas)
         {
             if (e.Kind is PointerKind.Move or PointerKind.Up) canvas.MoveTo(e.Position);
-            if (ends) canvas.End();
+            if (ends) canvas.End(++_strokes);
             return true;
         }
         if (_grab is not { } grab) return false;
@@ -169,7 +171,11 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
 
     void CheckTool() { if (_canvas is not null && app.Tools.Active == Tool.Hand) ReleaseDrawing(); }
 
-    public bool HasStrokes => _canvas is not null;
+    public bool HasStrokes => _canvas is { IsBlank: false };
+    public long LastStroke => _canvas?.Last ?? 0;
+    public long NextStroke => _canvas?.Next ?? 0;
+    public void UndoStroke() => _canvas?.Undo();
+    public void RedoStroke() => _canvas?.Redo();
     public bool HasObjects => _items.Count > 0;
 
     public void ReleaseDrawing() => Release(Vector2.One);
@@ -178,7 +184,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
     {
         if (_canvas is not { } canvas) return;
         _canvas = null;
-        canvas.End();
+        canvas.End(++_strokes);
         canvas.ReleaseBitmap();
         if (canvas.Cut() is not var (sprite, center)) return;
 
@@ -372,7 +378,13 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
                 var orbit = OrbitOf(item);
                 item.Angle = MathF.IEEERemainder(item.Angle - orbit.AngularSpeed(item.S, item.Angle, lifespan) * dt, MathF.Tau); // Anticlockwise on screen, like the gas of the disk.
                 item.S = Math.Max(0, item.S - dt / lifespan);
-                if (item.S == 0) item.Dying = true;
+                if (item.S == 0 && !item.Dying)
+                {
+                    item.Dying = true;
+                    var center = _holes[0].Center;
+                    foreach (var hole in _holes) if (hole.Id == item.HoleId) center = hole.Center;
+                    scene.Swallow(center, Math.Clamp(0.75f + 2 * item.FullRadius(dpi) / MathF.Min(width, height), 0.75f, 1.25f));
+                }
                 var path = orbit.At(item.S, item.Angle);
                 (item.PathVelocity, item.Path) = ((path - item.Path) / dt, path);
 

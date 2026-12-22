@@ -86,7 +86,7 @@ sealed class Flyout : Form
         _mouse = new("Mouse effect", Glyph(Icons.Mouse), () => Even(21), () => S().MouseEffect, i => Set(s => s with { MouseEffect = i / 20f }), () => S().MouseEffect == 0 ? "off" : $"{S().MouseEffect * 100:0}%");
         _diskSpeed = new("Disk speed", Lines(Icons.DiskSpeed), () => Even(29), () => (S().DiskSpeed - 1) / 7, i => Set(s => s with { DiskSpeed = 1 + i / 4f }), () => $"{S().DiskSpeed:0.##}x");
         _haze = new("Haze", Lines(Icons.Haze), () => Even(21), () => S().Haze, i => Set(s => s with { Haze = i / 20f }), () => S().Haze == 0 ? "off" : $"{S().Haze * 100:0}%");
-        _chaos = new("Chaos", Lines(Icons.Chaos), () => Even(21), () => S().Chaos, i => Set(s => s with { Chaos = i / 20f }), () => S().Chaos == 0 ? "off" : $"{S().Chaos * 100:0}%");
+        _chaos = new("Chaos", Lines(Icons.Chaos), () => Even(41), () => S().Chaos / 2, i => Set(s => s with { Chaos = i / 20f }), () => S().Chaos == 0 ? "off" : $"{S().Chaos * 100:0}%");
 
         _wheel = new(() => _light, SetLight);
         _brightness = new("Brightness", Glyph(Icons.Brightness), () => Even(46), () => (_light.V - Darkest) / (1 - Darkest), i => SetLight(_light with { V = Darkest + (1 - Darkest) * i / 45 }), () => $"{_light.V * 100:0}%", DrawBrightness);

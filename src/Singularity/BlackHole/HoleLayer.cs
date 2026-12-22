@@ -7,7 +7,6 @@ using Vortice.Mathematics;
 namespace Singularity.BlackHole;
 
 /// <summary>Matches the cbuffer in HoleFrame.hlsl.</summary>
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 176)] // Whole rows of 16 bytes.
 struct FrameConstants
 {
     public Vector4 Region, Phase0, Phase1, Torn0, Torn1;
@@ -16,7 +15,14 @@ struct FrameConstants
     public Vector4 Stroke;
     public Vector2 Stir; public float Decay, Blend;
     public float WakeSize, Aspect, Haze, GlowPower;
-    public float Chaos;
+    public float Chaos, Wild, StrandTime; public int HoleCount;
+    public Vector2 Drift; public int ShockCount; public float Unit;
+    public Vector4 Tilt;
+    public HoleArray Holes;
+    public ShockArray Fronts, Powers;
+
+    [System.Runtime.CompilerServices.InlineArray(HoleList.Max)] public struct HoleArray { Vector4 _first; }
+    [System.Runtime.CompilerServices.InlineArray(Shock.Max)] public struct ShockArray { Vector4 _first; }
 }
 
 /// <summary>The background of one display.</summary>
@@ -44,6 +50,13 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     /// <summary>The turbulent gas is replaced sooner, before the orbits comb its threads into parallel lines.</summary>
     readonly GasCopy[] _torn = [new(0.25, TornLife, TornAge), new(1000.75, TornLife, TornAge)];
     const double TornLife = 11, TornAge = 1;
+    /// <summary>Strands that have left the disk, over the whole picture. Exists once Chaos is high enough for any.</summary>
+    Surface? _loose;
+    /// <summary>Time of the gas as a fraction of StrandPeriod, after which every strand is back where it was.</summary>
+    double _strandTime = HoleDebug.TimeOffset / StrandPeriod % 1;
+    const double StrandPeriod = 4096; // As in HoleStrand.hlsl.
+    /// <summary>At full Chaos, per hole; and vertices of one.</summary>
+    const int Strands = 240, StrandVertices = 2 * 29;
     readonly List<double> _frameCosts = [];
 
     public void CreateResources(Gpu gpu)
@@ -65,8 +78,8 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     {
         foreach (var s in _glow) s.Dispose();
         _glow.Clear();
-        _disk?.Dispose(); _wake[0]?.Dispose(); _wake[1]?.Dispose();
-        (_disk, _wake[0], _wake[1]) = (null, null, null);
+        _disk?.Dispose(); _loose?.Dispose(); _wake[0]?.Dispose(); _wake[1]?.Dispose();
+        (_disk, _loose, _wake[0], _wake[1]) = (null, null, null, null);
     }
 
     public void SurfaceChanged()
@@ -86,6 +99,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         var target = module.Gpu.Target;
         foreach (var copy in _gas) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
         foreach (var copy in _torn) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
+        _strandTime = (_strandTime + frame.Dt * frame.Settings.DiskSpeed / StrandPeriod) % 1;
         var bake = Prepare(frame);
         _frameTimer?.Begin();
 
@@ -128,8 +142,27 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         context.PSSetShader(wake ? module.DiskWake : module.Disk);
         context.DrawInstanced(6, (uint)bake.Tiles, 0, 0);
 
+        int strands = (int)MathF.Ceiling(Strands * constants.Wild) * constants.HoleCount;
+        if (strands > 0)
+        {
+            _loose ??= new(module.Gpu, Format.R11G11B10_Float, scene.RenderWidth, scene.RenderHeight, BindFlags.RenderTarget);
+            context.OMSetRenderTargets(_loose.Target!);
+            context.ClearRenderTargetView(_loose.Target!, default);
+            context.RSSetViewport(0, 0, _loose.Width, _loose.Height);
+            context.RSSetState(module.BothSides);
+            context.OMSetBlendState(module.Add, new Color4(1, 1, 1, 1));
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleStrip);
+            context.VSSetShader(module.Strand);
+            context.PSSetShader(module.StrandLight);
+            context.DrawInstanced(StrandVertices, (uint)strands, 0, 0);
+            context.OMSetBlendState(null);
+            context.RSSetState(null);
+        }
+        else { _loose?.Dispose(); _loose = null; }
+
         context.OMSetRenderTargets(_glow[0].Target!);
         context.PSSetShaderResource(3, _disk.Source);
+        if (_loose is not null) context.PSSetShaderResource(9, _loose.Source);
         Pass(_glow[0], module.First);
         for (int i = 1; i < _glow.Count; i++) Spread(i - 1, i, module.Down);
         for (int i = _glow.Count - 1; i > 0; i--)
@@ -143,7 +176,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         context.RSSetViewport(0, 0, scene.RenderWidth, scene.RenderHeight);
         context.PSSetShaderResource(5, _glow[0].Source);
         module.Gpu.DrawFullscreen(wake ? module.CompositeWake : module.Composite);
-        context.PSUnsetShaderResources(0, 7); // They are drawn into again in the next frame.
+        context.PSUnsetShaderResources(0, 10); // They are drawn into again in the next frame.
         _frameTimer?.End(wake ? 1 : 0);
         if (_frameTimer is not null) Report(bake);
 
@@ -274,15 +307,32 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     {
         var color = frame.Settings.LightColor.ToLinear();
         float strongest = MathF.Max(color.X, MathF.Max(color.Y, color.Z));
-        return new()
+        var constants = new FrameConstants
         {
             Region = new((float)bake.Region.X / bake.Key.Width, (float)bake.Region.Y / bake.Key.Height, (float)bake.Region.Width / bake.Key.Width, (float)bake.Region.Height / bake.Key.Height),
             Phase0 = _gas[0].Constants, Phase1 = _gas[1].Constants, Torn0 = _torn[0].Constants, Torn1 = _torn[1].Constants,
             // A dark colour dims the light, but never so far that the hole is lost.
             Light = strongest > 0.001f ? color / strongest : Vector3.One, Power = 0.25f + 0.75f * MathF.Sqrt(strongest),
             PixelsX = bake.Region.X, PixelsY = bake.Region.Y, PixelsWidth = bake.Region.Width, PixelsHeight = bake.Region.Height,
-            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze, Chaos = frame.Settings.Chaos,
+            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze, Chaos = MathF.Min(1, frame.Settings.Chaos), Wild = Math.Clamp((frame.Settings.Chaos - 0.5f) / 1.5f, 0, 1), StrandTime = (float)_strandTime,
+            Drift = new((float)(_strandTime * 61 % 1), (float)(_strandTime * 97 % 1)), // Whole numbers, so it starts again without a jump.
+            HoleCount = bake.Key.Holes.Length, Unit = bake.Key.Scale / bake.Key.Height,
+            Tilt = new(MathF.Cos(bake.Key.Roll), MathF.Sin(bake.Key.Roll), MathF.Cos(HoleShape.Elevation), MathF.Sin(HoleShape.Elevation)),
         };
+        for (int i = 0; i < bake.Key.Holes.Length; i++)
+        {
+            var hole = bake.Key.Holes[i];
+            constants.Holes[i] = new(hole.X / bake.Key.Height, hole.Y / bake.Key.Height, hole.Z, hole.W);
+        }
+        // A wave starts at the edge of the shadow, fast, and slows down while it widens and fades.
+        float shadow = 2.6f * frame.Holes[0].DiskRadius / HoleShape.OuterRadius / scene.Height;
+        foreach (var shock in scene.Shocks)
+        {
+            float t = shock.Age / Shock.Life, left = 1 - t;
+            constants.Fronts[constants.ShockCount] = new(shock.Center / scene.Height, shadow * (0.95f + 2.9f * (1 - MathF.Pow(left, 2.6f))), shadow * (0.22f + 0.5f * t));
+            constants.Powers[constants.ShockCount++] = new(shock.Strength * MathF.Pow(left, 1.7f) * MathF.Min(1, shock.Age / 0.05f), shock.Strength * MathF.Min(1, shock.Age / 0.05f) * MathF.Exp(-shock.Age / 0.16f), shadow, shock.Center.X * 0.37f % 1);
+        }
+        return constants;
     }
 
     /// <summary>Adds the pointer's movement to the wake. False when there is none, and then it costs nothing.</summary>
@@ -328,7 +378,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         ReadBakeTimer();
         if (_frameCosts.Count < 60) return;
         _frameCosts.Sort();
-        long shared = module.Gas.Bytes, own = _disk!.Bytes + _glow.Sum(g => g.Bytes) + _wake.Sum(w => w?.Bytes ?? 0);
+        long shared = module.Gas.Bytes + module.Torn.Bytes, own = _disk!.Bytes + (_loose?.Bytes ?? 0) + _glow.Sum(g => g.Bytes) + _wake.Sum(w => w?.Bytes ?? 0);
         Log.Write($"Hole {scene.RenderWidth}x{scene.RenderHeight}: frame {_frameCosts[^1]:0.000} max, {_frameCosts[_frameCosts.Count / 2]:0.000} median, {_frameCosts[0]:0.000} min ms GPU; "
             + $"bake {_bakeCost:0.0} ms GPU in {_bakeSteps} steps of up to {_longestStep:0.0}; textures {(bake.Bytes + shared + own) / 1e6:0} MB (bake {bake.Bytes / 1e6:0}, disk and glow {own / 1e6:0}, gas {shared / 1e6:0})");
         _frameCosts.Clear();
