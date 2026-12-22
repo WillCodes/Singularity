@@ -36,6 +36,12 @@ static class Icons
         Wave(1, 19, 12), Wave(3.5f, 16.5f, 15.2f), Wave(6.5f, 13.5f, 18.2f),
     ];
 
+    /// <summary>Bent light in separate, broken lines.</summary>
+    public static readonly Vector2[][] Strands = [Bow(9, 0.5f, 0.78f), Bow(9, 0.88f, 1), Bow(6, 0.5f, 0.6f), Bow(6, 0.72f, 1), Bow(3, 0.5f, 0.86f)];
+
+    /// <summary>Part of an arch around the lower middle, in turns; 0.5 to 1 goes from left to right.</summary>
+    static Vector2[] Bow(float radius, float from, float to) => [.. Enumerable.Range(0, 25).Select(i => MathF.Tau * float.Lerp(from, to, i / 24f))
+        .Select(a => new Vector2(10 + radius * MathF.Cos(a), 14.5f + radius * MathF.Sin(a)))];
     /// <summary>Spirals outward over four tenths of a turn.</summary>
     static Vector2[] Arm(float turn) => [.. Enumerable.Range(0, 25).Select(i => i / 24f)
         .Select(t => new Vector2(10, 10) + float.Lerp(5.2f, 9.4f, t) * new Vector2(MathF.Cos((turn + 0.4f * t) * MathF.Tau), MathF.Sin((turn + 0.4f * t) * MathF.Tau)))];

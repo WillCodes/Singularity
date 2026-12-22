@@ -7,6 +7,7 @@ using Vortice.Mathematics;
 namespace Singularity.BlackHole;
 
 /// <summary>Matches the cbuffer in HoleFrame.hlsl.</summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 144)] // Whole rows of 16 bytes.
 struct FrameConstants
 {
     public Vector4 Region, Phase0, Phase1;
@@ -15,6 +16,7 @@ struct FrameConstants
     public Vector4 Stroke;
     public Vector2 Stir; public float Decay, Blend;
     public float WakeSize, Aspect, Haze, GlowPower;
+    public float Strands, StrandTime;
 }
 
 /// <summary>The background of one display.</summary>
@@ -38,6 +40,9 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
     int _bakeSteps;
     int _workPerFrame;
     float _wakeAge;
+    /// <summary>Time of the gas as a fraction of StrandPeriod, after which every strand is back where it was.</summary>
+    double _strandTime = HoleDebug.TimeOffset / StrandPeriod % 1;
+    const double StrandPeriod = 4096; // As in HoleFrame.hlsl.
     readonly GasCopy[] _gas = [new(0), new(1000.5)];
     readonly List<double> _frameCosts = [];
 
@@ -80,6 +85,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
         var context = module.Gpu.Context;
         var target = module.Gpu.Target;
         foreach (var copy in _gas) copy.Advance(frame.Dt, frame.Settings.DiskSpeed);
+        _strandTime = (_strandTime + frame.Dt * frame.Settings.DiskSpeed / StrandPeriod) % 1;
         var bake = Prepare(frame);
         _frameTimer?.Begin();
 
@@ -272,7 +278,7 @@ sealed class HoleLayer(App app, HoleModule module, Scene scene) : IHoleLayer
             // A dark colour dims the light, but never so far that the hole is lost.
             Light = strongest > 0.001f ? color / strongest : Vector3.One, Power = 0.25f + 0.75f * MathF.Sqrt(strongest),
             PixelsX = bake.Region.X, PixelsY = bake.Region.Y, PixelsWidth = bake.Region.Width, PixelsHeight = bake.Region.Height,
-            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze,
+            Aspect = (float)scene.RenderWidth / scene.RenderHeight, Haze = frame.Settings.Haze, Strands = frame.Settings.Strands, StrandTime = (float)_strandTime,
         };
     }
 

@@ -27,6 +27,8 @@ public sealed record Settings
     public float DiskSpeed { get; init; } = 1;
     /// <summary>0 = crisp disk with a faint glow, 1 = wide bright haze.</summary>
     public float Haze { get; init; }
+    /// <summary>0 = the gas is one smooth sheet, 1 = separate lines of light that fade in and out.</summary>
+    public float Strands { get; init; }
     public bool PauseWhenHidden { get; init; } = true;
     /// <summary>Only the wish. The interface module applies it to Windows.</summary>
     public bool StartWithWindows { get; init; }
@@ -64,6 +66,7 @@ public sealed record Settings
         MouseEffect = Math.Clamp(MouseEffect, 0, 1),
         DiskSpeed = Math.Clamp(DiskSpeed, 1, 8),
         Haze = Math.Clamp(Haze, 0, 1),
+        Strands = Math.Clamp(Strands, 0, 1),
         FlyoutScale = Math.Clamp(FlyoutScale, 0.7f, 2),
         FlyoutPlace = FlyoutPlace is { DisplayId: not null } f ? f with { At = f.At.Clamped() } : null,
         ToolbarPlaces = ToolbarPlaces ?? new Dictionary<string, Anchor>(),

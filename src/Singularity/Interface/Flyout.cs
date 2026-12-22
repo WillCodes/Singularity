@@ -17,7 +17,7 @@ sealed class Flyout : Form
 
     readonly App _app;
     readonly IconButton _pause, _rotation, _hidden, _startUp, _color, _quit, _reset;
-    readonly Slider _fps, _lifespan, _mouse, _diskSpeed, _haze, _brightness;
+    readonly Slider _fps, _lifespan, _mouse, _diskSpeed, _haze, _strands, _brightness;
     readonly ColorWheel _wheel;
     readonly List<(DisplayInfo Display, DisplayTile Tile)> _tiles = [];
     readonly List<float> _dividers = [];
@@ -81,12 +81,13 @@ sealed class Flyout : Form
         _mouse = new("Mouse effect", Glyph(Icons.Mouse), () => Even(21), () => S().MouseEffect, i => Set(s => s with { MouseEffect = i / 20f }), () => S().MouseEffect == 0 ? "off" : $"{S().MouseEffect * 100:0}%");
         _diskSpeed = new("Disk speed", Lines(Icons.DiskSpeed), () => Even(29), () => (S().DiskSpeed - 1) / 7, i => Set(s => s with { DiskSpeed = 1 + i / 4f }), () => $"{S().DiskSpeed:0.##}x");
         _haze = new("Haze", Lines(Icons.Haze), () => Even(21), () => S().Haze, i => Set(s => s with { Haze = i / 20f }), () => S().Haze == 0 ? "off" : $"{S().Haze * 100:0}%");
+        _strands = new("Separate light strands", Lines(Icons.Strands), () => Even(21), () => S().Strands, i => Set(s => s with { Strands = i / 20f }), () => S().Strands == 0 ? "off" : $"{S().Strands * 100:0}%");
 
         _wheel = new(() => _light, SetLight);
         _brightness = new("Brightness", Glyph(Icons.Brightness), () => Even(46), () => (_light.V - Darkest) / (1 - Darkest), i => SetLight(_light with { V = Darkest + (1 - Darkest) * i / 45 }), () => $"{_light.V * 100:0}%", DrawBrightness);
         _reset = new("Default light colour", Glyph(Icons.Reset), () => { _light = Hsv.From(Settings.DefaultLightColor); Set(s => s with { LightColor = Settings.DefaultLightColor }); });
 
-        Controls.AddRange([_pause, _rotation, _hidden, _color, _startUp, _quit, _fps, _lifespan, _mouse, _diskSpeed, _haze]);
+        Controls.AddRange([_pause, _rotation, _hidden, _color, _startUp, _quit, _fps, _lifespan, _mouse, _diskSpeed, _haze, _strands]);
         foreach (var display in app.Displays)
         {
             var tile = new DisplayTile(display.Name, () => Set(s => s.WithDisplay(display.Id, !s.IsEnabled(display.Id))), () => S().IsEnabled(display.Id));
@@ -167,7 +168,7 @@ sealed class Flyout : Form
     DisplayInfo DisplayAt(Point p) => _displays.MinBy(d => Taskbar.Into(Area(d), p, new(1, 1)) is var q ? Math.Abs(q.X - p.X) + Math.Abs(q.Y - p.Y) : 0)!;
 
     const float ColorUnits = Wheel + Row + 2 * Gap;
-    float Units() => Inset + Button + Gap + (_colorOpen ? ColorUnits : 0) + 5 * Row + 2 * Gap + Tiles + Inset;
+    float Units() => Inset + Button + Gap + (_colorOpen ? ColorUnits : 0) + 6 * Row + 2 * Gap + Tiles + Inset;
     Size Measure(float u) => new((int)MathF.Round(Wide * u), (int)MathF.Round(Units() * u));
 
     /// <summary>Applies the place, the scale and the colour section to the window and its content.</summary>
@@ -225,7 +226,7 @@ sealed class Flyout : Form
             y += Row + Gap;
         }
         _dividers.Add(y - Gap / 2);
-        foreach (var slider in new[] { _fps, _lifespan, _mouse, _diskSpeed, _haze }) { Put(slider, Inset, y, Wide - 2 * Inset, Row); y += Row; }
+        foreach (var slider in new[] { _fps, _lifespan, _mouse, _diskSpeed, _haze, _strands }) { Put(slider, Inset, y, Wide - 2 * Inset, Row); y += Row; }
         _dividers.Add(y + Gap / 2);
         PutTiles(y + Gap);
         ResumeLayout();
