@@ -8,7 +8,7 @@ Your real files are never touched: only their pictures on the desktop are swallo
 
 ## Setup
 
-You need 64-bit Windows 11 and a graphics card that supports DirectX 11.
+Requires 64-bit Windows 11 and a graphics card that supports DirectX 11.
 
 Pick one download:
 
@@ -28,7 +28,7 @@ Pick one download:
 
 It covers your desktop icons while it runs. Quit it from its tray icon, next to the clock, to get them back. The icon may be behind the **^** arrow.
 
-## Using it
+## Usage
 
 - **Toolbar on the desktop:** move objects, draw, place more black holes, or clear everything. Drag its left end to move it.
 - **Drop files or pictures** onto the desktop to throw them in.
@@ -40,14 +40,14 @@ It covers your desktop icons while it runs. Quit it from its tray icon, next to 
 - **Update:** quit the app and replace `Singularity.exe`. Your settings stay.
 - **Remove:** switch off **Start with Windows** in the tray menu, quit, and delete the folder.
 
-## If something is wrong
+## FAQs
 
 - **"You must install .NET":** you have the lite version without its runtime. Install the **Desktop** Runtime for **x64**, or use the full version.
 - **Anything else:** look in `singularity.log`, next to the app.
 
-## Building it yourself
+## Building
 
-Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then run this in the project folder. Both downloads end up in `dist`.
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), then run the publish script in the project folder. Both downloads end up in a folder called `dist`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File publish.ps1
