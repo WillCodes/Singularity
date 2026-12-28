@@ -45,9 +45,6 @@ sealed class UndoKeys : NativeWindow, IDisposable
 
     void Release() { UnregisterHotKey(Handle, Undo); UnregisterHotKey(Handle, Redo); }
 
-    static bool IsOurs(nint window) => window != 0 && GetWindowThreadProcessId(window, out uint process) != 0 && process == Environment.ProcessId;
-    static bool IsDesktop(nint window) => ClassName(window) is "Progman" || ClassName(window) is "WorkerW" && Desktop.Native.FindWindowExW(window, 0, "SHELLDLL_DefView", null) != 0;
-
     protected override void WndProc(ref Message m)
     {
         if ((uint)m.Msg == WM_HOTKEY) _app.Post(m.WParam == Undo ? Command.Undo : Command.Redo);

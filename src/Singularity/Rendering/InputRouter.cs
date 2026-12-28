@@ -57,8 +57,10 @@ sealed class InputRouter(App app)
         {
             if (c.Source != scene) return; // Another window cannot report during a capture, except for a stray Leave.
             if (e.Kind == PointerKind.Leave) return;
-            Deliver(c, e with { Position = c.Scene.FromScreen(_screen) });
-            if (e.Kind == PointerKind.Cancel || e.Kind == PointerKind.Up && e.Button == c.Button) _capture = null;
+            bool used = Deliver(c, e with { Position = c.Scene.FromScreen(_screen) });
+            if (e.Kind != PointerKind.Cancel && !(e.Kind == PointerKind.Up && e.Button == c.Button)) return;
+            _capture = null;
+            if (!used && !c.ByInterface && e is { Kind: PointerKind.Up, Button: PointerButton.Right }) BackgroundMenu?.Invoke(scene, e.Position);
             return;
         }
         if (e.Kind is PointerKind.Leave or PointerKind.Cancel)
@@ -97,11 +99,10 @@ sealed class InputRouter(App app)
         }
     }
 
-    static void Deliver(Capture c, PointerEvent e)
+    static bool Deliver(Capture c, PointerEvent e)
     {
         c.Scene.Wake();
-        if (c.ByInterface) c.Scene.Interface.OnPointer(e);
-        else c.Scene.Objects.OnPointer(e);
+        return c.ByInterface ? c.Scene.Interface.OnPointer(e) : c.Scene.Objects.OnPointer(e);
     }
 
     public void HandOff(Scene from, Scene target, object item)

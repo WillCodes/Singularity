@@ -74,6 +74,17 @@ sealed class WindowHost(App app, string parentClass)
         PostMessageW(view, WM_CONTEXTMENU, view, (int)screen.Y << 16 | (int)screen.X & 0xFFFF);
     }
 
+    /// <summary>
+    /// The wallpaper windows can't become active, so a press on them would leave the notification panel and other pop-ups open, which
+    /// close when the desktop comes to the front. A hidden window of our own in front does not close them. Main thread, for the same reason.
+    /// </summary>
+    void ActivateDesktop()
+    {
+        nint front = Interface.Win32.GetForegroundWindow();
+        if (Interface.Win32.IsDesktop(front) || Interface.Win32.IsOurs(front)) return; // The flyout stays open while the user tries things out.
+        SetForegroundWindow(FindWindowW(parentClass, null));
+    }
+
     // ----- Window thread
 
     void Run()
@@ -274,7 +285,11 @@ sealed class WindowHost(App app, string parentClass)
 
     nint Press(HostWindow window, nint hwnd, PointerButton button, nint l)
     {
-        if (window.Buttons == 0) SetCapture(hwnd);
+        if (window.Buttons == 0)
+        {
+            SetCapture(hwnd);
+            if (app.IsAttached) app.PostToMain(ActivateDesktop);
+        }
         window.Buttons |= 1 << (int)button;
         Send(window, PointerKind.Down, button, l);
         return 0;

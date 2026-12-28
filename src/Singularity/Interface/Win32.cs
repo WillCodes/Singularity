@@ -59,6 +59,10 @@ static unsafe class Win32
         return new(name, 0, GetClassNameW(hwnd, name, 256));
     }
 
+    public static bool IsOurs(nint hwnd) => hwnd != 0 && GetWindowThreadProcessId(hwnd, out uint process) != 0 && process == Environment.ProcessId;
+    /// <summary>Explorer's window with the desktop icons.</summary>
+    public static bool IsDesktop(nint hwnd) => ClassName(hwnd) is "Progman" || ClassName(hwnd) is "WorkerW" && Desktop.Native.FindWindowExW(hwnd, 0, "SHELLDLL_DefView", null) != 0;
+
     /// <summary>Rounded by the compositor, so with clean edges. 2 = normal, 3 = small.</summary>
     public static void RoundCorners(nint hwnd, int size) => DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, size, sizeof(int));
 }

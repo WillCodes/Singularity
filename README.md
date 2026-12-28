@@ -32,8 +32,9 @@ It covers your desktop icons while it runs. Quit it from its tray icon, next to 
 
 - **Toolbar on the desktop:** move objects, draw, place more black holes, or clear everything. Drag its left end to move it.
 - **Drop files or pictures** onto the desktop to throw them in.
+- **Drag** an object to move or throw it. Hold the **right mouse button** and move the mouse around the object to turn it, on its own or during a drag.
 - **Ctrl+Z** and **Ctrl+Y** undo and redo while you draw.
-- **Tray icon:** left-click to pause, right-click for all settings: colour, speed, haze, chaos, object lifespan, displays, start with Windows, and quit. Point at a control to see what it does.
+- **Tray icon:** left-click to pause, right-click for all settings: colour (or a random one at every start), speed, haze, chaos, object lifespan, displays, start with Windows, and quit. Point at a control to see what it does.
 
 ## Updating and removing
 

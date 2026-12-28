@@ -113,7 +113,7 @@ public interface IObjectModule : IModule<IObjectLayer>;
 /// <summary>1B. Falling objects, pen strokes and dropped files of one display.</summary>
 public interface IObjectLayer : ILayer
 {
-    /// <summary>Return true to consume. See INPUT above.</summary>
+    /// <summary>Return true to consume. See INPUT above. False for the Up that ends a right press this layer consumed: it was a mere click, which opens the desktop's menu after all.</summary>
     bool OnPointer(in PointerEvent e);
     /// <summary>The paths are the user's real files: read only, never move, change or delete them. While app.IsShot, load thumbnails synchronously, as simulated time runs faster than real time.</summary>
     void OnDrop(FileDrop drop);

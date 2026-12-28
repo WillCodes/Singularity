@@ -8,7 +8,7 @@ static class Icons
 {
     public const string FontName = "Segoe Fluent Icons";
     public const string
-        Hand = "\uE815", Pen = "\uE70F", Eraser = "\uE75C", Bin = "\uE74D", Reset = "\uE777", Done = "\uE73E", Add = "\uE710", Move = "\uE7C2",
+        Hand = "\uE815", Pen = "\uE70F", Eraser = "\uE75C", Bin = "\uE74D", Reset = "\uE777", Shuffle = "\uE8B1", Done = "\uE73E", Add = "\uE710", Move = "\uE7C2",
         Play = "\uE768", Pause = "\uE769", Speed = "\uEC4A", Rotate = "\uE7AD", Lifespan = "\uE916", Mouse = "\uE962", Hidden = "\uED1A", Quit = "\uF3B1", Brightness = "\uE706";
 
     /// <summary>Line drawings fill a square of this size. Each is a list of open or closed (first point = last point) polylines.</summary>

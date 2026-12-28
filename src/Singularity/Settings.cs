@@ -21,6 +21,8 @@ public sealed record Settings
     public float LifespanSeconds { get; init; } = 600;
     /// <summary>Tint of everything the holes light up. Never needs a new bake.</summary>
     public Rgb LightColor { get; init; } = DefaultLightColor;
+    /// <summary>Every start replaces LightColor with another one, see <see cref="WithRandomLight"/>.</summary>
+    public bool RandomLightColor { get; init; }
     /// <summary>0 = off, 1 = strong.</summary>
     public float MouseEffect { get; init; } = 0.35f;
     /// <summary>How fast the gas turns: 1 (16 s per turn at the inner edge) to 8.</summary>
@@ -55,6 +57,13 @@ public sealed record Settings
     public IReadOnlyList<Hole> HolesFor(string displayId) => DisplayHoles.GetValueOrDefault(displayId) ?? Holes;
     public Settings WithHoles(string displayId, IReadOnlyList<Hole> holes) =>
         this with { DisplayHoles = new Dictionary<string, IReadOnlyList<Hole>>(DisplayHoles) { [displayId] = holes } };
+
+    /// <summary>A strong colour whose hue is always clearly different from the last one. The brightness is the user's and stays.</summary>
+    public Settings WithRandomLight()
+    {
+        var last = Interface.Hsv.From(LightColor);
+        return this with { LightColor = new Interface.Hsv((last.H + 0.15f + 0.7f * Random.Shared.NextSingle()) % 1, 0.65f + 0.25f * Random.Shared.NextSingle(), last.V).ToRgb() };
+    }
 
     public Anchor ToolbarPlaceFor(string displayId) => ToolbarPlaces.TryGetValue(displayId, out var place) ? place : Anchor.TopRight;
     public Settings WithToolbarPlace(string displayId, Anchor place) =>

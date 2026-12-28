@@ -48,6 +48,7 @@ static class Program
         }
 
         var app = new App(new SettingsStore(options.Settings, options.Settings.Count == 0 && options.Shot is null), attached, options.Shot is not null);
+        if (app.Settings.Current.RandomLightColor) app.Settings.Update(s => s.WithRandomLight());
         WindowHost? window = null;
         app.Router = new InputRouter(app) { BackgroundMenu = (scene, p) => { var screen = scene.ToScreen(p); app.PostToMain(() => window?.ShowDesktopMenu(screen)); } };
         var ui = new InterfaceModule(app);

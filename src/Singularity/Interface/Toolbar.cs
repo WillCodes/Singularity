@@ -390,7 +390,7 @@ sealed class Toolbar(App app, InterfaceModule module, Scene scene) : IInterfaceL
     static string Tip(Item item) => item.Act switch
     {
         Act.Grip => "Drag to move the toolbar",
-        Act.Hand => "Drag and throw objects",
+        Act.Hand => "Drag and throw objects, turn them with the right button",
         Act.Draw => "Draw (Ctrl+Z undoes, Ctrl+Y redoes)",
         Act.Eraser => "Eraser",
         Act.Color => "Pen colour",

@@ -18,6 +18,8 @@ sealed class Item
     // Deviation from it
     public Vector2 Offset, Velocity;
     public float Rotation, Spin;
+    /// <summary>The angle at which it stands while objects don't rotate by themselves: upright, until the user turns it.</summary>
+    public float Rest;
     /// <summary>Radians per second to which Spin returns: a turn in 20 to 45 seconds, either way.</summary>
     public readonly float IdleSpin = (Random.Shared.Next(2) * 2 - 1) * (0.14f + 0.17f * Random.Shared.NextSingle());
 
@@ -65,15 +67,51 @@ sealed class Item
     }
 }
 
-/// <summary>A drag. It travels with the object to another display, so the throw speed survives the crossing.</summary>
-sealed class Grab(Item item, Vector2 grip)
+/// <summary>
+/// A drag with the left button, during which the right one turns the object, or a turn with the right button alone. It travels with
+/// the object to another display, so the throw speed survives the crossing.
+/// </summary>
+/// <param name="button">The one that ends it.</param>
+sealed class Grab(Item item, Vector2 grip, PointerButton button)
 {
     public readonly Item Item = item;
-    /// <summary>From the object's centre to the pointer, divided by the object's scale at that moment.</summary>
-    public readonly Vector2 Grip = grip;
+    public readonly PointerButton Button = button;
+    /// <summary>From the object's centre to the pointer, divided by the object's scale at that moment. Turns with the object.</summary>
+    public Vector2 Grip { get; private set; } = grip;
+    /// <summary>In pixels, how far the object still is from its place at the pointer after a turn, which can end far away from it. Fades out.</summary>
+    public Vector2 Slip;
+    /// <summary>Where the object's centre stays while the right button is down; null while it follows the pointer.</summary>
+    public Vector2? Pivot;
+    /// <summary>During a turn: where the pointer was last, and whether it has moved enough to be no mere click.</summary>
+    Vector2 _from;
+    public bool Turned { get; private set; }
+
     /// <summary>In screen coordinates.</summary>
     readonly Queue<(Vector2 Position, long Time)> _track = new();
     static readonly long Window = System.Diagnostics.Stopwatch.Frequency * 80 / 1000;
+
+    public void BeginTurn(Vector2 pointer)
+    {
+        (Pivot, _from, Turned) = (Item.Position, pointer, false);
+        _track.Clear(); // Turning is no throw.
+    }
+
+    /// <summary>The object turns with the pointer around its centre, as if held at the pressed point.</summary>
+    public void Turn(Vector2 pointer, float dpi)
+    {
+        if (!Turned && Vector2.Distance(pointer, _from) < 4 * dpi) return;
+        if (Turned)
+        {
+            Vector2 a = _from - Pivot!.Value, b = pointer - Pivot.Value, way = b - a;
+            float swept = MathF.Atan2(a.X * b.Y - a.Y * b.X, Vector2.Dot(a, b));
+            // Beside the centre the smallest move would be half a turn, so the effect fades out there.
+            float nearest = way == default ? 0 : (a + way * Math.Clamp(-Vector2.Dot(a, way) / way.LengthSquared(), 0, 1)).Length();
+            float turn = swept * MathF.Min(1, nearest / (12 * dpi));
+            Item.Rotation = Item.Rest = MathF.IEEERemainder(Item.Rotation + turn, MathF.Tau);
+            Grip = Vector2.Transform(Grip, Matrix3x2.CreateRotation(turn));
+        }
+        (_from, Turned, Item.Spin) = (pointer, true, 0);
+    }
 
     public void Track(Vector2 screen, long time)
     {

@@ -75,23 +75,39 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         if (e is { Kind: PointerKind.Down, Button: PointerButton.Left })
         {
             if (tool is Tool.Pen or Tool.Eraser) { BeginStroke(e.Position, tool == Tool.Eraser); return true; }
-            return tool == Tool.Hand && BeginDrag(e);
+            return _grab is not null || tool == Tool.Hand && BeginDrag(e);
         }
-        bool ends = e.Kind == PointerKind.Cancel || e is { Kind: PointerKind.Up, Button: PointerButton.Left };
         if (_canvas is { Drawing: true } canvas)
         {
             if (e.Kind is PointerKind.Move or PointerKind.Up) canvas.MoveTo(e.Position);
-            if (ends) canvas.End(++_strokes);
+            if (Ends(e, PointerButton.Left)) canvas.End(++_strokes);
+            return true;
+        }
+        if (e is { Kind: PointerKind.Down, Button: PointerButton.Right })
+        {
+            if (_grab is null && !(tool == Tool.Hand && BeginDrag(e))) return false;
+            _grab!.BeginTurn(e.Position);
             return true;
         }
         if (_grab is not { } grab) return false;
-        if (e.Kind == PointerKind.Move)
+        bool ends = Ends(e, grab.Button);
+        if (grab.Pivot is not null && !ends)
+        {
+            if (e.Kind == PointerKind.Move) grab.Turn(e.Position, scene.DpiScale);
+            else if (e is { Kind: PointerKind.Up, Button: PointerButton.Right }) // The left button still holds it, so it follows the pointer again, from where it is.
+            {
+                (grab.Slip, grab.Pivot, _pointer) = (HeldPosition(grab) - (e.Position - grab.Grip * Scale(grab.Item)), null, e.Position);
+            }
+        }
+        else if (e.Kind == PointerKind.Move)
         {
             _pointer = e.Position;
             var screen = scene.ToScreen(e.Position);
             grab.Track(screen, e.Timestamp);
-            if (app.SceneAt(screen) is { } target && target != scene)
+            // After a turn the object first glides to the edge of this display, and on from the edge of the other one.
+            if (grab.Slip == default && app.SceneAt(screen) is { } target && target != scene)
             {
+                if (grab.Turned) grab.Slip = scene.ToScreen(HeldPosition(grab)) - (screen - grab.Grip * Scale(grab.Item));
                 _items.Remove(grab.Item);
                 _grab = null;
                 scene.HandOff(target, grab);
@@ -103,12 +119,15 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
             var item = grab.Item;
             Place(item, HeldPosition(grab));
             item.Held = false;
-            // Paused objects stand still; a throw must not wait for the end of the pause.
-            item.Velocity = e.Kind == PointerKind.Up && !app.Paused ? Limit(grab.ThrowVelocity(scene.ToScreen(e.Position), e.Timestamp)) : default;
+            // Paused objects stand still; a throw must not wait for the end of the pause. Turning is no throw.
+            item.Velocity = e.Kind == PointerKind.Up && !app.Paused && grab.Pivot is null ? Limit(grab.ThrowVelocity(scene.ToScreen(e.Position), e.Timestamp)) : default;
             _grab = null;
+            return grab.Button == PointerButton.Left || grab.Turned;
         }
         return true;
     }
+
+    static bool Ends(in PointerEvent e, PointerButton button) => e.Kind == PointerKind.Cancel || e.Kind == PointerKind.Up && e.Button == button;
 
     bool BeginDrag(in PointerEvent e)
     {
@@ -117,7 +136,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         _items.Add(item);
         var grip = (e.Position - item.Position) / Scale(item);
         float reach = item.Size.Length() / 2; // A tiny object can be caught beside its edge, which would be far off once it grows.
-        _grab = new(item, grip.Length() > reach ? grip * (reach / grip.Length()) : grip);
+        _grab = new(item, grip.Length() > reach ? grip * (reach / grip.Length()) : grip, e.Button);
         _pointer = e.Position;
         _grab.Track(scene.ToScreen(e.Position), e.Timestamp);
         (item.Held, item.Velocity) = (true, default);
@@ -287,7 +306,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
 
     float Scale(Item item) => MathF.Max(0.01f, item.Shown * item.Zoom * scene.DpiScale);
     /// <summary>Never outside the screen: the pointer can be, where no other display is.</summary>
-    Vector2 HeldPosition(Grab grab) => Vector2.Clamp(_pointer - grab.Grip * Scale(grab.Item), default, new(scene.Width, scene.Height));
+    Vector2 HeldPosition(Grab grab) => Vector2.Clamp(grab.Pivot ?? _pointer - grab.Grip * Scale(grab.Item) + grab.Slip, default, new(scene.Width, scene.Height));
     Vector2 Limit(Vector2 velocity)
     {
         float most = MaxSpeed * scene.DpiScale, speed = velocity.Length();
@@ -344,6 +363,11 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         Vector2 from = default, to = default;
         if (_grab is { } grab)
         {
+            if (grab.Pivot is null && grab.Slip != default)
+            {
+                grab.Slip = grab.Slip.LengthSquared() < 0.25f ? default : grab.Slip * (1 - Ease(10, frame.RealDt));
+                settled = false;
+            }
             (from, to) = (grab.Item.Position, HeldPosition(grab));
             grab.Item.Velocity = dt > 0 ? Limit((to - from) / dt) : default;
             grab.Item.PathVelocity = default;
@@ -372,7 +396,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
             float idle = item.Held ? 0 : item.IdleSpin;
             item.Spin = Math.Clamp(idle + (item.Spin - idle) * MathF.Exp(-(item.Held ? 6 : 0.35f) * dt), -MaxSpin, MaxSpin);
             if (settings.ObjectRotation) item.Rotation = MathF.IEEERemainder(item.Rotation + item.Spin * dt, MathF.Tau);
-            else (item.Rotation, item.Spin) = (item.Rotation * MathF.Exp(-6 * dt), 0);
+            else (item.Rotation, item.Spin) = (item.Rest + MathF.IEEERemainder(item.Rotation - item.Rest, MathF.Tau) * MathF.Exp(-6 * dt), 0);
 
             if (item == held) { item.Offset = heldAt - item.Path; }
             else

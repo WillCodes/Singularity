@@ -16,7 +16,7 @@ sealed class Flyout : Form
     const float Darkest = 0.1f, Smallest = 0.7f, Largest = 2;
 
     readonly App _app;
-    readonly IconButton _pause, _rotation, _hidden, _toolbar, _startUp, _color, _quit, _reset;
+    readonly IconButton _pause, _rotation, _hidden, _toolbar, _startUp, _color, _quit, _reset, _random;
     readonly Slider _fps, _lifespan, _mouse, _diskSpeed, _haze, _chaos, _brightness;
     readonly ColorWheel _wheel;
     readonly List<(DisplayInfo Display, DisplayTile Tile)> _tiles = [];
@@ -91,6 +91,7 @@ sealed class Flyout : Form
         _wheel = new(() => _light, SetLight);
         _brightness = new("Brightness", Glyph(Icons.Brightness), () => Even(46), () => (_light.V - Darkest) / (1 - Darkest), i => SetLight(_light with { V = Darkest + (1 - Darkest) * i / 45 }), () => $"{_light.V * 100:0}%", DrawBrightness);
         _reset = new("Default light colour", Glyph(Icons.Reset), () => { _light = Hsv.From(Settings.DefaultLightColor); Set(s => s with { LightColor = Settings.DefaultLightColor }); });
+        _random = Switch("Random light colour at every start", Glyph(Icons.Shuffle), () => S().RandomLightColor, on => Set(s => s with { RandomLightColor = on }));
 
         Controls.AddRange([_pause, _rotation, _hidden, _toolbar, _color, _startUp, _quit, _fps, _lifespan, _mouse, _diskSpeed, _haze, _chaos]);
         foreach (var display in app.Displays)
@@ -99,7 +100,7 @@ sealed class Flyout : Form
             _tiles.Add((display, tile));
             Controls.Add(tile);
         }
-        Controls.AddRange([_wheel, _reset, _brightness]);
+        Controls.AddRange([_wheel, _reset, _random, _brightness]);
         for (int i = 0; i < Controls.Count; i++) Controls[i].TabIndex = i;
 
         _tipDelay.Tick += (_, _) => { _tipDelay.Stop(); if (_hovered is { } c) ShowTip(c); };
@@ -220,12 +221,13 @@ sealed class Flyout : Form
         Put(_startUp, Wide - Inset - 2 * Button - 4, y, Button, Button);
         Put(_quit, Wide - Inset - Button, y, Button, Button);
         y += Button + Gap;
-        foreach (var control in new Control[] { _wheel, _brightness, _reset }) control.Visible = _colorOpen;
+        foreach (var control in new Control[] { _wheel, _brightness, _reset, _random }) control.Visible = _colorOpen;
         if (_colorOpen)
         {
             _dividers.Add(y - Gap / 2);
             Put(_wheel, (Wide - Wheel) / 2, y + Gap / 2, Wheel, Wheel);
             Put(_reset, Wide - Inset - Button, y + Gap / 2, Button, Button);
+            Put(_random, Wide - Inset - Button, y + Gap / 2 + Button + 4, Button, Button);
             y += Wheel + Gap;
             Put(_brightness, Inset, y, Wide - 2 * Inset, Row);
             y += Row + Gap;
