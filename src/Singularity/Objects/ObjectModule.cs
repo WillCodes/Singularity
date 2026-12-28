@@ -102,16 +102,8 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         else if (e.Kind == PointerKind.Move)
         {
             _pointer = e.Position;
-            var screen = scene.ToScreen(e.Position);
-            grab.Track(screen, e.Timestamp);
-            // After a turn the object first glides to the edge of this display, and on from the edge of the other one.
-            if (grab.Slip == default && app.SceneAt(screen) is { } target && target != scene)
-            {
-                if (grab.Turned) grab.Slip = scene.ToScreen(HeldPosition(grab)) - (screen - grab.Grip * Scale(grab.Item));
-                _items.Remove(grab.Item);
-                _grab = null;
-                scene.HandOff(target, grab);
-            }
+            grab.Track(scene.ToScreen(e.Position), e.Timestamp);
+            FollowPointer(grab);
         }
         else if (ends)
         {
@@ -141,6 +133,18 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
         _grab.Track(scene.ToScreen(e.Position), e.Timestamp);
         (item.Held, item.Velocity) = (true, default);
         return true;
+    }
+
+    /// <summary>To the display the pointer is on. After a turn the object can still be on its way there; then it changes over where it crosses the border.</summary>
+    void FollowPointer(Grab grab)
+    {
+        var target = app.SceneAt(scene.ToScreen(_pointer));
+        if (target is null || target == scene) return;
+        if (grab.Slip != default) target = app.SceneAt(scene.ToScreen(_pointer - grab.Grip * Scale(grab.Item) + grab.Slip));
+        if (target is null || target == scene) return;
+        _items.Remove(grab.Item);
+        _grab = null;
+        scene.HandOff(target, grab);
     }
 
     public void Receive(object item, Vector2 pointer)
@@ -319,6 +323,7 @@ sealed class ObjectLayer(App app, Scene scene) : IObjectLayer
     public void Update(Frame frame)
     {
         CheckTool();
+        if (_grab is { Pivot: null } grab) FollowPointer(grab); // Also while the pointer rests.
         if (_items.Count > 0) Simulate(frame);
         if (_items.Count == 0) _holes.Clear();
         if (app.Tools.Active is Tool.Pen or Tool.Eraser) scene.Pointer = Pointer.Cross;
